@@ -45,6 +45,37 @@ type Content = Tables<"content">;
 type Product = Tables<"product"> & { vendorName?: string; isLive?: boolean };
 const PAGE_SIZE = 8;
 
+const AVATAR_SKIN_TONE_OPTIONS = [
+  { value: "default", label: "Default" },
+  { value: "fair", label: "Fair" },
+  { value: "light", label: "Light" },
+  { value: "medium", label: "Medium" },
+  { value: "olive", label: "Olive" },
+  { value: "tan", label: "Tan" },
+  { value: "deep", label: "Deep" },
+  { value: "rich dark", label: "Rich Dark" },
+] as const;
+
+const AVATAR_HAIRSTYLE_OPTIONS = [
+  { value: "default", label: "Default" },
+  { value: "long wavy", label: "Long Wavy" },
+  { value: "short bob", label: "Short Bob" },
+  { value: "braids", label: "Braids" },
+  { value: "buzzcut", label: "Buzzcut" },
+  { value: "curly volume", label: "Curly Volume" },
+  { value: "sleek straight", label: "Sleek Straight" },
+] as const;
+
+const AVATAR_MAKEUP_OPTIONS = [
+  { value: "default", label: "Default" },
+  { value: "natural minimal", label: "Natural Minimal" },
+  { value: "glamorous evening", label: "Glamorous Evening" },
+  { value: "soft editorial", label: "Soft Editorial" },
+  { value: "dewy skin", label: "Dewy Skin" },
+  { value: "bold lips", label: "Bold Lips" },
+  { value: "avant-garde", label: "Avant-Garde" },
+] as const;
+
 /* ═══════════════════════════════════════════════════════════
    SHARED HOOK: Fetch ALL Products including vendor drafts
    ═══════════════════════════════════════════════════════════ */
@@ -1369,14 +1400,9 @@ function UGCStudio() {
                     <Select value={avatarSkinTone} onValueChange={setAvatarSkinTone} disabled={!!avatarUrl}>
                       <SelectTrigger><SelectValue placeholder="Default" /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="default">Default</SelectItem>
-                        <SelectItem value="fair">Fair</SelectItem>
-                        <SelectItem value="light">Light</SelectItem>
-                        <SelectItem value="medium">Medium</SelectItem>
-                        <SelectItem value="olive">Olive</SelectItem>
-                        <SelectItem value="tan">Tan</SelectItem>
-                        <SelectItem value="deep">Deep</SelectItem>
-                        <SelectItem value="rich dark">Rich Dark</SelectItem>
+                        {AVATAR_SKIN_TONE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1388,13 +1414,9 @@ function UGCStudio() {
                     <Select value={avatarHairstyle} onValueChange={setAvatarHairstyle} disabled={!!avatarUrl}>
                       <SelectTrigger><SelectValue placeholder="Default" /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="default">Default</SelectItem>
-                        <SelectItem value="long wavy">Long Wavy</SelectItem>
-                        <SelectItem value="short bob">Short Bob</SelectItem>
-                        <SelectItem value="braids">Braids</SelectItem>
-                        <SelectItem value="buzzcut">Buzzcut</SelectItem>
-                        <SelectItem value="curly volume">Curly Volume</SelectItem>
-                        <SelectItem value="sleek straight">Sleek Straight</SelectItem>
+                        {AVATAR_HAIRSTYLE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1403,13 +1425,9 @@ function UGCStudio() {
                     <Select value={avatarMakeup} onValueChange={setAvatarMakeup} disabled={!!avatarUrl}>
                       <SelectTrigger><SelectValue placeholder="Default" /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="default">Default</SelectItem>
-                        <SelectItem value="natural minimal">Natural Minimal</SelectItem>
-                        <SelectItem value="glamorous evening">Glamorous Evening</SelectItem>
-                        <SelectItem value="soft editorial">Soft Editorial</SelectItem>
-                        <SelectItem value="dewy skin">Dewy Skin</SelectItem>
-                        <SelectItem value="bold lips">Bold Lips</SelectItem>
-                        <SelectItem value="avant-garde">Avant-Garde</SelectItem>
+                        {AVATAR_MAKEUP_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -2183,15 +2201,21 @@ function InfluencerManager() {
         base64Photo = await fileToBase64(identityPhoto);
       }
 
+      const normalizedComplexion = newInfluencer.complexion === "default" ? "" : newInfluencer.complexion;
+      const normalizedHair = newInfluencer.hair === "default" ? "" : newInfluencer.hair;
+      const normalizedMakeup = newInfluencer.makeup === "default" ? "" : newInfluencer.makeup;
+
       // 1. Generate identity reference image
       const { data: imgData, error: imgError } = await supabase.functions.invoke("ugc-generate", {
         body: { 
           action: "generate-avatar", 
           gender: newInfluencer.gender, 
           ethnicity: newInfluencer.ethnicity,
-          complexion: newInfluencer.complexion,
-          hair: newInfluencer.hair,
-          makeup: newInfluencer.makeup,
+          complexion: normalizedComplexion,
+          skinTone: normalizedComplexion,
+          hair: normalizedHair,
+          hairstyle: normalizedHair,
+          makeup: normalizedMakeup,
           setting: "studio-portrait",
           avatarImageBase64: base64Photo,
           useExactPhoto: !!base64Photo
@@ -2210,9 +2234,9 @@ function InfluencerManager() {
           body_type: newInfluencer.body_type,
           style_profile: newInfluencer.style_profile,
           pose_style: newInfluencer.pose_style,
-          complexion: newInfluencer.complexion,
-          hair: newInfluencer.hair,
-          makeup: newInfluencer.makeup
+          complexion: normalizedComplexion,
+          hair: normalizedHair,
+          makeup: normalizedMakeup
         }
       } as any);
 
@@ -2925,30 +2949,36 @@ function InfluencerManager() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Complexion</label>
-                <Input 
-                  placeholder="e.g. Deep melanin" 
-                  value={newInfluencer.complexion} 
-                  onChange={e => setNewInfluencer(f => ({ ...f, complexion: e.target.value }))}
-                  className="rounded-xl bg-muted/20 text-xs h-9"
-                />
+                <Select value={newInfluencer.complexion} onValueChange={v => setNewInfluencer(f => ({ ...f, complexion: v }))}>
+                  <SelectTrigger className="rounded-xl text-xs h-9"><SelectValue placeholder="Default" /></SelectTrigger>
+                  <SelectContent>
+                    {AVATAR_SKIN_TONE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1.5">
                 <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Hair</label>
-                <Input 
-                  placeholder="e.g. Short curly afro" 
-                  value={newInfluencer.hair} 
-                  onChange={e => setNewInfluencer(f => ({ ...f, hair: e.target.value }))}
-                  className="rounded-xl bg-muted/20 text-xs h-9"
-                />
+                <Select value={newInfluencer.hair} onValueChange={v => setNewInfluencer(f => ({ ...f, hair: v }))}>
+                  <SelectTrigger className="rounded-xl text-xs h-9"><SelectValue placeholder="Default" /></SelectTrigger>
+                  <SelectContent>
+                    {AVATAR_HAIRSTYLE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1.5">
                 <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Makeup</label>
-                <Input 
-                  placeholder="e.g. Natural glow" 
-                  value={newInfluencer.makeup} 
-                  onChange={e => setNewInfluencer(f => ({ ...f, makeup: e.target.value }))}
-                  className="rounded-xl bg-muted/20 text-xs h-9"
-                />
+                <Select value={newInfluencer.makeup} onValueChange={v => setNewInfluencer(f => ({ ...f, makeup: v }))}>
+                  <SelectTrigger className="rounded-xl text-xs h-9"><SelectValue placeholder="Default" /></SelectTrigger>
+                  <SelectContent>
+                    {AVATAR_MAKEUP_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
