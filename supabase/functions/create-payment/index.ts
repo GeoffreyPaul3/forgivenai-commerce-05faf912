@@ -23,13 +23,13 @@ serve(async (req) => {
     const orchestrator = new PaymentOrchestrator();
     const requestUrl = new URL(req.url);
 
-    // Fetch default provider from settings
-    let defaultProvider = 'paychangu';
+    // Fetch default provider from settings (defaulting to OneKhusa)
+    let defaultProvider = 'onekhusa';
     try {
       const { data: setting } = await supabase.from('settings').select('value').eq('key', 'default_payment_provider').maybeSingle();
       if (setting && setting.value) defaultProvider = setting.value;
     } catch(e) {
-      console.error("Could not fetch default provider, falling back to paychangu");
+      console.error("Could not fetch default provider, falling back to onekhusa");
     }
 
     if (req.method === "GET") {
@@ -105,7 +105,13 @@ serve(async (req) => {
       const callbackUrl = `${SUPABASE_URL}/functions/v1/create-payment`;
       const browserReturnUrl = `${SUPABASE_URL}/functions/v1/create-payment?tx_ref=${generatedTxRef}`;
 
-      const activeProvider = orchestrator.getProvider(provider);
+      let resolvedProviderName = (provider || defaultProvider || "onekhusa").toLowerCase();
+      if (resolvedProviderName === "paychangu" && !Deno.env.get("PAYCHANGU_SECRET_KEY")) {
+        console.warn("PayChangu selected/configured without PAYCHANGU_SECRET_KEY; routing payment to OneKhusa.");
+        resolvedProviderName = "onekhusa";
+      }
+
+      const activeProvider = orchestrator.getProvider(resolvedProviderName);
 
       const response = await activeProvider.initializePayment({
         amount: String(amount),
@@ -128,7 +134,7 @@ serve(async (req) => {
       if (order_id) {
         const orderUpdates: Record<string, unknown> = {
           payment_reference: response.tx_ref || generatedTxRef,
-          payment_provider: provider.toLowerCase(),
+          payment_provider: activeProvider.getProviderName(),
         };
 
         // Fix 3: Store OneKhusa PTID (paymentTransactionId) as external_reference
@@ -150,7 +156,7 @@ serve(async (req) => {
         success: true,
         checkout_url: response.checkout_url,
         tx_ref: response.tx_ref || generatedTxRef,
-        provider: provider.toLowerCase(),
+        provider: activeProvider.getProviderName(),
         ...(response.extra ? { extra: response.extra } : {}),
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -286,7 +292,7 @@ async function verifyAndSyncPayment({
      throw new Error(`Order not found for tx_ref: ${txRef}`);
   }
 
-  const providerName = existingOrder.payment_provider || 'paychangu';
+  const providerName = existingOrder.payment_provider || 'onekhusa';
   const provider = orchestrator.getProvider(providerName);
 
   let paymentStatus = preVerifiedStatus;

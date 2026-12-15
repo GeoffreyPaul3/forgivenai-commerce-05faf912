@@ -241,9 +241,9 @@ const SettingsPage = () => {
   });
   
   const [paymentSettings, setPaymentSettings] = useState({
-    default_payment_provider: "paychangu",
-    paychangu_enabled: "true",
-    onekhusa_enabled: "false"
+    default_payment_provider: "onekhusa",
+    paychangu_enabled: "false",
+    onekhusa_enabled: "true"
   });
   const [savingPayments, setSavingPayments] = useState(false);
 

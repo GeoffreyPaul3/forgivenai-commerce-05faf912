@@ -26,47 +26,213 @@ function getSupabase() {
   );
 }
 
-const QWEN_API_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions";
-const QWEN_MODEL = "qwen-plus";
-const QWEN_VISION_MODEL = "qwen-vl-plus";
+const DEFAULT_QWEN_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+const MODEL_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
-async function callAI(apiKey: string, systemPrompt: string, history: any[], userMessage: string): Promise<string> {
-  const res = await fetch(QWEN_API_URL, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: QWEN_MODEL,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...history,
-        { role: "user", content: userMessage },
-      ],
-      temperature: 0.7,
-      max_tokens: 1024,
-    }),
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    console.error(`Qwen AI error ${res.status}:`, errText);
-    throw new Error(`AI error: ${res.status}`);
-  }
-  const data = await res.json();
-  return data.choices?.[0]?.message?.content || "Sorry, I couldn't process that.";
+const FALLBACK_TEXT_MODELS = [
+  "qwen-plus-latest",
+  "qwen3.7-plus",
+  "qwen3.5-plus",
+  "qwen-plus",
+  "qwen-max-latest",
+  "qwen-turbo-latest",
+];
+
+const FALLBACK_VISION_MODELS = [
+  "qwen3-vl-plus",
+  "qwen-vl-plus-latest",
+  "qwen-vl-max-latest",
+  "qwen-vl-plus",
+  "qwen-vl-max",
+  "qwen3.7-plus",
+  "qwen3.5-plus",
+];
+
+const EXCLUDED_MODEL_KEYWORDS = [
+  "embedding", "rerank", "audio", "tts", "asr", "ocr",
+  "realtime", "live", "coder", "math", "image", "video", "wan", "mt-",
+];
+
+let cachedModelIds: string[] | null = null;
+let cachedAt = 0;
+
+function scoreQwenModelRecency(id: string, isVision: boolean): number {
+  const lower = id.toLowerCase();
+  if (!lower.startsWith("qwen")) return -1;
+  if (EXCLUDED_MODEL_KEYWORDS.some((kw) => lower.includes(kw))) return -1;
+
+  const hasVl = lower.includes("-vl");
+  if (isVision && !hasVl && !lower.includes("omni")) return -1;
+  if (!isVision && hasVl) return -1;
+
+  let score = 0;
+  if (lower.endsWith("-latest")) score += 10_000;
+  const verMatch = lower.match(/^qwen(\d+(?:\.\d+)?)/);
+  if (verMatch) score += parseFloat(verMatch[1]) * 1_000;
+  if (lower.includes("plus")) score += 300;
+  else if (lower.includes("max")) score += 250;
+  else if (lower.includes("flash")) score += 200;
+  else if (lower.includes("turbo")) score += 150;
+  if (!/\d{4}-\d{2}-\d{2}/.test(lower)) score += 50;
+  return score;
 }
 
-// ── Vision AI: Download Twilio-authenticated media and return as base64 string ──
-async function fetchTwilioMedia(url: string, accountSid: string, authToken: string): Promise<string> {
-  const res = await fetch(url, {
-    headers: { Authorization: "Basic " + btoa(`${accountSid}:${authToken}`) },
-  });
-  if (!res.ok) throw new Error(`Failed to fetch Twilio media: ${res.status}`);
-  const buffer = await res.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+async function getLiveQwenModelIds(apiKey: string, baseUrl: string, forceRefresh = false): Promise<string[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedModelIds && (now - cachedAt) < MODEL_CACHE_TTL_MS) {
+    return cachedModelIds;
+  }
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const ids = (data?.data ?? []).map((item: any) => item?.id).filter(Boolean);
+      if (ids.length > 0) {
+        cachedModelIds = ids;
+        cachedAt = now;
+        return ids;
+      }
+    }
+  } catch (err) {
+    console.warn("[Qwen] Could not list live models; using curated fallbacks:", err);
+  }
+  return cachedModelIds ?? [];
+}
+
+async function getCandidateQwenModels(apiKey: string, baseUrl: string, isVision: boolean, forceRefresh = false): Promise<string[]> {
+  const envOverride = isVision
+    ? Deno.env.get("QWEN_VISION_MODEL")
+    : Deno.env.get("QWEN_MODEL");
+  const liveIds = await getLiveQwenModelIds(apiKey, baseUrl, forceRefresh);
+  const rankedLive = liveIds
+    .map((id) => ({ id, score: scoreQwenModelRecency(id, isVision) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.id);
+  const defaults = isVision ? FALLBACK_VISION_MODELS : FALLBACK_TEXT_MODELS;
+  return Array.from(new Set([...(envOverride ? [envOverride] : []), ...rankedLive, ...defaults]));
+}
+
+function isModelUnavailableError(status: number, errText: string): boolean {
+  const lower = errText.toLowerCase();
+  return status === 404 || lower.includes("model_not_found") || lower.includes("model not exist");
+}
+
+function extractChatText(data: any): string {
+  const raw = data?.choices?.[0]?.message?.content;
+  if (typeof raw === "string") return raw.trim();
+  if (Array.isArray(raw)) {
+    return raw.map((part: any) => (typeof part === "string" ? part : part?.text ?? "")).join("").trim();
+  }
+  return "";
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
   let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
   }
   return btoa(binary);
+}
+
+async function callQwenWithFallback(
+  apiKey: string,
+  messages: any[],
+  isVision: boolean
+): Promise<{ text: string; model: string }> {
+  const baseUrl = (Deno.env.get("QWEN_BASE_URL") || DEFAULT_QWEN_BASE_URL).replace(/\/+$/, "");
+  let candidates = await getCandidateQwenModels(apiKey, baseUrl, isVision, false);
+  let refreshedOnMiss = false;
+  let lastError = "No models attempted";
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.7,
+        max_tokens: 1024,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error(`[${isVision ? "Vision" : "AI"}] Qwen error (model=${model}, status=${res.status}):`, errText);
+      lastError = `${model} [${res.status}]: ${errText.slice(0, 300)}`;
+      if (isModelUnavailableError(res.status, errText)) {
+        if (!refreshedOnMiss) {
+          refreshedOnMiss = true;
+          cachedModelIds = null;
+          candidates = await getCandidateQwenModels(apiKey, baseUrl, isVision, true);
+        }
+        continue;
+      }
+      if (isVision && (res.status === 400 || res.status === 422)) {
+        continue;
+      }
+      throw new Error(`${isVision ? "Vision AI" : "AI"} error: ${res.status} - ${errText.slice(0, 200)}`);
+    }
+
+    const data = await res.json();
+    const text = extractChatText(data);
+    if (!text) {
+      console.warn(`[${isVision ? "Vision" : "AI"}] Empty response from model=${model}`);
+      lastError = `Empty response from ${model}`;
+      continue;
+    }
+    console.log(`[${isVision ? "Vision" : "AI"}] ✅ Responded via model=${data?.model || model}`);
+    return { text, model: data?.model || model };
+  }
+
+  throw new Error(`All Qwen ${isVision ? "vision" : "text"} models failed. Last error: ${lastError}`);
+}
+
+async function callAI(apiKey: string, systemPrompt: string, history: any[], userMessage: string): Promise<string> {
+  const cleanHistory = history.filter((m) => typeof m?.content === "string" && m.content.trim().length > 0);
+  const { text } = await callQwenWithFallback(
+    apiKey,
+    [
+      { role: "system", content: systemPrompt },
+      ...cleanHistory,
+      { role: "user", content: userMessage },
+    ],
+    false
+  );
+  return text || "Sorry, I couldn't process that.";
+}
+
+// ── Vision AI: Download Twilio-authenticated media and return base64 + clean MIME type ──
+async function fetchTwilioMedia(
+  url: string,
+  accountSid: string,
+  authToken: string,
+  fallbackMediaType: string
+): Promise<{ base64: string; mediaType: string }> {
+  const res = await fetch(url, {
+    headers: { Authorization: "Basic " + btoa(`${accountSid}:${authToken}`) },
+    redirect: "follow",
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(`Failed to fetch Twilio media: ${res.status} ${errBody.slice(0, 200)}`);
+  }
+  const rawContentType = res.headers.get("content-type") || fallbackMediaType || "image/jpeg";
+  const cleanMime = rawContentType.split(";")[0].trim().toLowerCase();
+  const mediaType = cleanMime.startsWith("image/") ? cleanMime : (fallbackMediaType.split(";")[0].trim().toLowerCase() || "image/jpeg");
+
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength === 0) {
+    throw new Error("Twilio media response was empty");
+  }
+  const bytes = new Uint8Array(buffer);
+  return { base64: uint8ToBase64(bytes), mediaType };
 }
 
 // ── Vision AI: Identify product in a customer screenshot and match to catalogue ──
@@ -75,42 +241,60 @@ async function callVisionAI(
   imageBase64: string,
   mediaType: string,
   productList: string,
-  history: any[]
+  history: any[],
+  customerCaption = ""
 ): Promise<string> {
-  const res = await fetch(QWEN_API_URL, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: QWEN_VISION_MODEL,
-      messages: [
-        ...history,
-        {
-          role: "user",
-          content: [
-            {
-              type: "image_url",
-              image_url: { url: `data:${mediaType};base64,${imageBase64}` },
-            },
-            {
-              type: "text",
-              text: `You are a product recognition assistant for Forgiven Shopping Centre, Malawi's premium fashion & lifestyle brand.\n\nA customer has sent a screenshot of a product they saw on our social media (Instagram, Facebook, or TikTok).\n\nYOUR TASK:\n1. Look carefully at the image and identify the product(s) shown.\n2. Compare to our active catalogue below and find the best match.\n3. Reply in a friendly WhatsApp message — premium, warm, with natural emojis.\n\nIF WE CARRY IT (exact match or very similar):\n- Confirm we have it or something very similar.\n- State the exact product name, price in MWK, and available sizes/colours.\n- Invite them to place an order.\n\nIF WE DO NOT CARRY IT:\n- Say so politely.\n- Suggest the closest alternative from our catalogue.\n\nKeep the reply concise and natural for WhatsApp. Always mention prices in MWK.\n\nOUR ACTIVE CATALOGUE:\n${productList}`,
-            },
-          ],
-        },
-      ],
-      temperature: 0.7,
-      max_tokens: 1024,
-    }),
-  });
+  const cleanMime = mediaType.split(";")[0].trim().toLowerCase() || "image/jpeg";
+  const cleanHistory = history.filter((m) => typeof m?.content === "string" && m.content.trim().length > 0);
+  const captionNote = customerCaption.trim()
+    ? `\nThe customer also wrote: "${customerCaption.trim()}"`
+    : "";
 
-  if (!res.ok) {
-    const errText = await res.text();
-    console.error(`[Vision] Qwen-VL error ${res.status}:`, errText);
-    throw new Error(`Vision AI error: ${res.status}`);
-  }
-  const data = await res.json();
+  const { text } = await callQwenWithFallback(
+    apiKey,
+    [
+      {
+        role: "system",
+        content: "You are a sharp visual product recognition and sales assistant for Forgiven Shopping Centre, Malawi's premium fashion & lifestyle brand. Carefully inspect customer photos and match them accurately to our active catalogue. Always quote prices in MWK and never invent products or prices that are not in the catalogue.",
+      },
+      ...cleanHistory.slice(-10),
+      {
+        role: "user",
+        content: [
+          {
+            type: "image_url",
+            image_url: { url: `data:${cleanMime};base64,${imageBase64}` },
+          },
+          {
+            type: "text",
+            text: `A customer sent this product photo/screenshot on WhatsApp (e.g. from Instagram, Facebook, TikTok, or our shop).${captionNote}
+
+YOUR TASK:
+1. Carefully examine the item(s) in the image: garment/product type, exact colour, pattern, collar/sleeves/cut, material, accessories, and distinctive details.
+2. Compare those visual details against our active catalogue below (names, categories, descriptions, colours, and sizes) to find the best match.
+3. Reply warmly and concisely for WhatsApp with natural emojis.
+
+IF WE CARRY IT (exact match or very close match):
+- Confirm clearly that we have it (or a very similar piece) and check stock status if shown.
+- State the exact product name, price in MWK, and available sizes/colours.
+- If it's a single exact match from our catalogue, include {{Exact Product Name}} on its own mention so our system can send our official photo to confirm with the customer.
+- Invite them to place an order (ask for their preferred size/colour if needed).
+
+IF WE DO NOT CARRY IT:
+- Say so politely and briefly describe what you saw in the image.
+- Suggest the 1–2 closest alternatives from our active catalogue with prices in MWK (do NOT use {{}} tags when listing multiple alternatives).
+
+OUR ACTIVE CATALOGUE:
+${productList}`,
+          },
+        ],
+      },
+    ],
+    true
+  );
+
   return (
-    data.choices?.[0]?.message?.content ||
+    text ||
     "I couldn't read that image clearly. Could you describe what you're looking for? 😊"
   );
 }
@@ -427,39 +611,61 @@ serve(async (req) => {
 
       if (!convo) return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
 
-      // Store customer message
-      await supabase.from("messages").insert({ conversation_id: convo.id, role: "customer", content: body });
+      // Store customer message (avoid empty content for image-only WhatsApp messages)
+      const storedMessageContent = body.trim() || (hasIncomingImage ? "[Customer sent an image]" : "");
+      await supabase.from("messages").insert({ conversation_id: convo.id, role: "customer", content: storedMessageContent });
 
-      // Get products for AI context
-      const { data: products } = await supabase.from("products").select("id, name, category, price, currency, description, images, sizes, colors").eq("status", "active").limit(100);
+      // Get products for AI context (include description & stock for accurate visual/inventory matching)
+      const { data: products } = await supabase
+        .from("products")
+        .select("id, name, category, price, currency, description, images, sizes, colors, stock_quantity")
+        .eq("status", "active")
+        .limit(250);
       const productList = products?.map(p => {
-        let details = `- ${p.name} (${p.category}) — ${p.currency} ${p.price}`;
+        let details = `- ${p.name} (${p.category || "General"}) — ${p.currency || "MWK"} ${p.price ?? 0}`;
+        if (p.stock_quantity !== null && p.stock_quantity !== undefined) {
+          details += p.stock_quantity > 0 ? ` | In stock: ${p.stock_quantity}` : ` | Out of stock`;
+        }
         if (p.sizes && p.sizes.length > 0) details += ` | Sizes: ${p.sizes.join(", ")}`;
         if (p.colors && p.colors.length > 0) details += ` | Colours: ${p.colors.join(", ")}`;
+        if (p.description) {
+          const shortDesc = p.description.replace(/\s+/g, " ").trim().slice(0, 140);
+          if (shortDesc) details += ` | Description: ${shortDesc}`;
+        }
         return details;
       }).join("\n") || "No products available";
 
-      // Get conversation history (latest 15 messages, ordered chronologically)
-      const { data: rawHistory } = await supabase.from("messages").select("role, content").eq("conversation_id", convo.id).order("created_at", { ascending: false }).limit(15);
+      // Get prior conversation history (latest 15 messages, excluding the just-inserted message to avoid duplicate user turns)
+      const { data: rawHistory } = await supabase.from("messages").select("role, content").eq("conversation_id", convo.id).order("created_at", { ascending: false }).limit(16);
       const historyData = (rawHistory ?? []).reverse();
-      const history = historyData.map(m => ({
-        role: m.role === "customer" ? "user" : "assistant",
-        content: m.content,
-      }));
+      if (historyData.length > 0 && historyData[historyData.length - 1].role === "customer" && historyData[historyData.length - 1].content === storedMessageContent) {
+        historyData.pop();
+      }
+      const history = historyData
+        .filter(m => typeof m.content === "string" && m.content.trim().length > 0)
+        .map(m => ({
+          role: m.role === "customer" ? "user" : "assistant",
+          content: m.content,
+        }));
 
       // ── Screenshot / Image Vision Intercept ──
       // When a customer sends a photo (e.g. a screenshot from our Instagram/Facebook/TikTok),
-      // we use Qwen-VL (vision model) to identify the product and check our catalogue.
+      // we use live-resolved Qwen-VL vision models to identify the product and check our catalogue.
       // This runs AFTER products and history are fetched so the AI has full context.
       if (hasIncomingImage) {
-        const visionApiKey = Deno.env.get("QWEN_API_KEY");
+        const visionApiKey = Deno.env.get("QWEN_API_KEY") || Deno.env.get("DASHSCOPE_API_KEY");
         let handledByVision = false;
 
         if (visionApiKey && incomingMediaUrl) {
           try {
-            console.log(`[Vision] Image received from ${customerPhone}. Type: ${incomingMediaType}`);
-            const imageBase64 = await fetchTwilioMedia(incomingMediaUrl, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN);
-            const visionReply = await callVisionAI(visionApiKey, imageBase64, incomingMediaType, productList, history);
+            console.log(`[Vision] Image received from ${customerPhone}. Type: ${incomingMediaType}, Caption: "${body}"`);
+            const { base64: imageBase64, mediaType: resolvedMime } = await fetchTwilioMedia(
+              incomingMediaUrl,
+              TWILIO_ACCOUNT_SID,
+              TWILIO_AUTH_TOKEN,
+              incomingMediaType
+            );
+            const visionReply = await callVisionAI(visionApiKey, imageBase64, resolvedMime, productList, history, body);
             await sendWhatsApp(from, visionReply, undefined, TEMPLATES.GENERAL_RESPONSE);
             await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: visionReply });
             console.log(`[Vision] ✅ Vision reply sent to ${customerPhone}`);
@@ -467,6 +673,8 @@ serve(async (req) => {
           } catch (visionErr) {
             console.error("[Vision] Vision AI failed:", visionErr);
           }
+        } else {
+          console.error(`[Vision] Missing prerequisite: hasKey=${!!visionApiKey}, hasMediaUrl=${!!incomingMediaUrl}`);
         }
 
         if (!handledByVision) {
@@ -646,6 +854,7 @@ serve(async (req) => {
                 },
                 body: JSON.stringify({
                   action:      "create_payment",
+                  provider:    "onekhusa",
                   order_id:    newOrder.id,
                   amount:      newOrder.total,
                   currency:    "MWK",
@@ -664,7 +873,7 @@ serve(async (req) => {
                 console.log(`✅ Payment link sent (YES intercept) to ${from}: ${payData.checkout_url}`);
               } else {
                 const errDetail = payData.error || JSON.stringify(payData);
-                console.error("❌ PayChangu failed (YES intercept):", errDetail);
+                console.error("❌ OneKhusa failed (YES intercept):", errDetail);
                 await sendWhatsApp(from, `⚠️ We're having a brief issue generating your payment link. Our team will send it to you within a few minutes. Sorry for the inconvenience! 🙏`, undefined, TEMPLATES.SUPPORT_FOLLOWUP);
                 await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link generation failed: ${errDetail}` });
               }
@@ -698,7 +907,7 @@ serve(async (req) => {
         ? `Customer: ${customerName} | Status: ${customerStatus} | Total Orders: ${customer.total_orders} | Total Spent: MWK ${customer.total_spent}\n${latestOrderSummary}`
         : "New Customer - First Interaction";
 
-      const QWEN_API_KEY = Deno.env.get("QWEN_API_KEY");
+      const QWEN_API_KEY = Deno.env.get("QWEN_API_KEY") || Deno.env.get("DASHSCOPE_API_KEY");
       if (!QWEN_API_KEY) {
         console.error("QWEN_API_KEY not configured");
         return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
@@ -1019,6 +1228,7 @@ ${productList}`;
           },
           body: JSON.stringify({
             action: "create_payment",
+            provider: "onekhusa",
             order_id: newOrder.id,
             amount: newOrder.total,
             currency: "MWK",
@@ -1029,7 +1239,7 @@ ${productList}`;
         });
 
         const payData = await payRes.json();
-        console.log("PayChangu response:", JSON.stringify(payData));
+        console.log("OneKhusa response:", JSON.stringify(payData));
 
         if (payData.success && payData.checkout_url) {
           await sendWhatsApp(
@@ -1042,7 +1252,7 @@ ${productList}`;
           console.log(`✅ Payment link sent to ${from}: ${payData.checkout_url}`);
         } else {
           const errDetail = payData.error || JSON.stringify(payData);
-          console.error("❌ PayChangu did not return checkout_url:", errDetail);
+          console.error("❌ OneKhusa did not return checkout_url:", errDetail);
           await sendWhatsApp(
             from,
             `⚠️ We had a brief issue generating your payment link. Our support team has been notified and will send it to you within a few minutes. Sorry for the inconvenience! 🙏`,
@@ -1066,7 +1276,7 @@ ${productList}`;
       } else if (
         // ── Fallback: AI said "generating" but forgot the JSON block ──
         // Use the pending_order stored when the summary was shown
-        (aiResponse.includes("generating your PayChangu") || aiResponse.includes("generating your secure payment")) &&
+        (aiResponse.includes("generating your OneKhusa") || aiResponse.includes("generating your secure payment")) &&
         convo.pending_order
       ) {
         console.log("⚡ Fallback triggered: AI omitted ORDER_JSON block. Using stored pending_order.");

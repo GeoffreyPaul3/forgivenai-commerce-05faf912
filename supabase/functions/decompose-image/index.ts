@@ -72,21 +72,45 @@ Return ONLY valid JSON (no markdown formatting, no other text):
   ]
 }`;
 
-    const res = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${QWEN_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "qwen-vl-plus",
-        input: {
-          messages: [{
-            role: "user",
-            content: [{ image: imageUrl }, { text: prompt }]
-          }]
-        }
-      })
-    });
+    const envVisionModel = Deno.env.get("QWEN_VISION_MODEL");
+    const visionCandidates = Array.from(new Set([
+      ...(envVisionModel ? [envVisionModel] : []),
+      "qwen3-vl-plus",
+      "qwen-vl-plus-latest",
+      "qwen-vl-max-latest",
+      "qwen-vl-plus",
+      "qwen-vl-max",
+    ]));
 
-    if (!res.ok) throw new Error(`Qwen VL error: ${await res.text()}`);
+    let res: Response | null = null;
+    let lastErrText = "";
+    for (const model of visionCandidates) {
+      const attemptRes = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${QWEN_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          input: {
+            messages: [{
+              role: "user",
+              content: [{ image: imageUrl }, { text: prompt }]
+            }]
+          }
+        })
+      });
+      if (attemptRes.ok) {
+        res = attemptRes;
+        break;
+      }
+      lastErrText = await attemptRes.text();
+      console.warn(`[decompose-image] model=${model} failed (${attemptRes.status}): ${lastErrText.slice(0, 200)}`);
+      if (attemptRes.status === 404 || lastErrText.toLowerCase().includes("model_not_found") || lastErrText.toLowerCase().includes("model not exist")) {
+        continue;
+      }
+      break;
+    }
+
+    if (!res) throw new Error(`Qwen VL error: ${lastErrText}`);
 
     const data = await res.json();
     const rawContent = data.output?.choices?.[0]?.message?.content?.[0]?.text || "{}";

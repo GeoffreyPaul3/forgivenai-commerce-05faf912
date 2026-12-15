@@ -20,7 +20,7 @@ export const FSC_CREATIVE_POLICIES = {
   },
   qualityPolicy: {
     minResolutionMegapixels: 100,
-    enforceTrue GarmentFidelity: true,
+    enforceTrueGarmentFidelity: true,
     prohibitThirdPartyLogoAlteration: true
   },
   safetyPolicy: {

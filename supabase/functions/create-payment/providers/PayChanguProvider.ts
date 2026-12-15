@@ -1,12 +1,10 @@
 import { PaymentProvider, InitializePaymentParams, InitializePaymentResponse, VerifyPaymentParams, VerifyPaymentResponse, WebhookResponse } from "./ProviderInterface.ts";
 
 export class PayChanguProvider implements PaymentProvider {
-  private secretKey: string;
-
-  constructor() {
+  private getSecretKey(): string {
     const key = Deno.env.get("PAYCHANGU_SECRET_KEY");
     if (!key) throw new Error("PAYCHANGU_SECRET_KEY not configured");
-    this.secretKey = key;
+    return key;
   }
 
   getProviderName(): string {
@@ -14,11 +12,12 @@ export class PayChanguProvider implements PaymentProvider {
   }
 
   async initializePayment(params: InitializePaymentParams): Promise<InitializePaymentResponse> {
+    const secretKey = this.getSecretKey();
     const response = await fetch("https://api.paychangu.com/payment", {
       method: "POST",
       headers: {
         Accept: "application/json",
-        Authorization: `Bearer ${this.secretKey}`,
+        Authorization: `Bearer ${secretKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -54,11 +53,12 @@ export class PayChanguProvider implements PaymentProvider {
   }
 
   async verifyPayment(params: VerifyPaymentParams): Promise<VerifyPaymentResponse> {
+    const secretKey = this.getSecretKey();
     const response = await fetch(`https://api.paychangu.com/verify-payment/${params.tx_ref}`, {
       method: "GET",
       headers: {
         Accept: "application/json",
-        Authorization: `Bearer ${this.secretKey}`,
+        Authorization: `Bearer ${secretKey}`,
       },
     });
 

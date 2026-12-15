@@ -58,13 +58,29 @@ const AVATAR_SKIN_TONE_OPTIONS = [
 
 const AVATAR_HAIRSTYLE_OPTIONS = [
   { value: "default", label: "Default" },
+  { value: "short fade", label: "Short Fade" },
+  { value: "low cut", label: "Low Cut / Clean Crop" },
+  { value: "afro fade", label: "Afro Fade" },
+  { value: "buzzcut", label: "Buzzcut" },
+  { value: "cornrows", label: "Cornrows" },
+  { value: "locs", label: "Locs" },
+  { value: "braids", label: "Braids" },
+  { value: "curly volume", label: "Curly Volume" },
   { value: "long wavy", label: "Long Wavy" },
   { value: "short bob", label: "Short Bob" },
-  { value: "braids", label: "Braids" },
-  { value: "buzzcut", label: "Buzzcut" },
-  { value: "curly volume", label: "Curly Volume" },
   { value: "sleek straight", label: "Sleek Straight" },
 ] as const;
+
+const MALE_RECOMMENDED_HAIRSTYLES = new Set([
+  "default", "short fade", "low cut", "afro fade", "buzzcut", "cornrows", "locs", "braids",
+]);
+
+function getHairstyleOptions(gender?: string) {
+  if ((gender || "").toLowerCase() === "male") {
+    return AVATAR_HAIRSTYLE_OPTIONS.filter((opt) => MALE_RECOMMENDED_HAIRSTYLES.has(opt.value));
+  }
+  return AVATAR_HAIRSTYLE_OPTIONS;
+}
 
 const AVATAR_MAKEUP_OPTIONS = [
   { value: "default", label: "Default" },
@@ -75,6 +91,18 @@ const AVATAR_MAKEUP_OPTIONS = [
   { value: "bold lips", label: "Bold Lips" },
   { value: "avant-garde", label: "Avant-Garde" },
 ] as const;
+
+function getMakeupOptions(gender?: string) {
+  if ((gender || "").toLowerCase() === "male") {
+    return AVATAR_MAKEUP_OPTIONS.filter((opt) => opt.value === "default" || opt.value === "natural minimal" || opt.value === "dewy skin");
+  }
+  return AVATAR_MAKEUP_OPTIONS;
+}
+
+function normalizeStyleOption(value?: string): string {
+  if (!value || value.trim().toLowerCase() === "default") return "";
+  return value.trim();
+}
 
 /* ═══════════════════════════════════════════════════════════
    SHARED HOOK: Fetch ALL Products including vendor drafts
@@ -581,6 +609,7 @@ function ContentManager() {
           body: { type: typeMap[genType] || "social-post", productName: product?.name || "General", productCategory: product?.category || "", productPrice: product?.price || 0, currency: product?.currency || "MWK", context: customContext, imageUrl: variant.url },
         });
         if (error) throw error;
+        if (data?.error) throw new Error(data.error);
         if (data?.content) {
           await supabase.from("content").insert({ type: genType, title: `${labels[genType] || genType} - ${product?.name || "General"}${titleSuffix}`, body: data.content, product_id: selectedProduct !== "none" ? selectedProduct : null, status: "draft" });
         }
@@ -864,14 +893,18 @@ function UGCStudio() {
   const generateAvatar = async () => {
     setGeneratingAvatar(true);
     try {
+      const normalizedHair = normalizeStyleOption(avatarHairstyle);
+      const normalizedMakeup = normalizeStyleOption(avatarMakeup);
+      const normalizedSkinTone = normalizeStyleOption(avatarSkinTone);
       const body: any = {
         action: "generate-avatar",
         gender: avatarGender,
         ethnicity: avatarEthnicity,
         setting: avatarSetting,
-        hairstyle: avatarHairstyle,
-        makeup: avatarMakeup,
-        skinTone: avatarSkinTone,
+        hairstyle: normalizedHair,
+        makeup: normalizedMakeup,
+        skinTone: normalizedSkinTone,
+        complexion: normalizedSkinTone,
         productName: selectedProd?.name,
         productCategory: selectedProd?.category,
         // Send ONLY the primary product image URL as a direct string for quick access
@@ -996,6 +1029,10 @@ function UGCStudio() {
           influencerImageUrl: currentAvatar,
           avatarGender,
           avatarEthnicity,
+          hairstyle: normalizeStyleOption(avatarHairstyle),
+          makeup: normalizeStyleOption(avatarMakeup),
+          skinTone: normalizeStyleOption(avatarSkinTone),
+          complexion: normalizeStyleOption(avatarSkinTone),
           productName: selectedProd.name,
           productCategory: selectedProd.category,
           productDescription: selectedProd.description,
@@ -1358,7 +1395,19 @@ function UGCStudio() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs font-body text-muted-foreground mb-1 block">Gender</label>
-                    <Select value={avatarGender} onValueChange={setAvatarGender} disabled={!!avatarUrl}>
+                    <Select
+                      value={avatarGender}
+                      onValueChange={(v) => {
+                        setAvatarGender(v);
+                        if (v === "male" && avatarHairstyle && !MALE_RECOMMENDED_HAIRSTYLES.has(avatarHairstyle)) {
+                          setAvatarHairstyle("default");
+                        }
+                        if (v === "male" && avatarMakeup && avatarMakeup !== "default" && avatarMakeup !== "natural minimal" && avatarMakeup !== "dewy skin") {
+                          setAvatarMakeup("default");
+                        }
+                      }}
+                      disabled={!!avatarUrl}
+                    >
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="female">Female</SelectItem>
@@ -1414,7 +1463,7 @@ function UGCStudio() {
                     <Select value={avatarHairstyle} onValueChange={setAvatarHairstyle} disabled={!!avatarUrl}>
                       <SelectTrigger><SelectValue placeholder="Default" /></SelectTrigger>
                       <SelectContent>
-                        {AVATAR_HAIRSTYLE_OPTIONS.map((opt) => (
+                        {getHairstyleOptions(avatarGender).map((opt) => (
                           <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
                         ))}
                       </SelectContent>
@@ -1425,7 +1474,7 @@ function UGCStudio() {
                     <Select value={avatarMakeup} onValueChange={setAvatarMakeup} disabled={!!avatarUrl}>
                       <SelectTrigger><SelectValue placeholder="Default" /></SelectTrigger>
                       <SelectContent>
-                        {AVATAR_MAKEUP_OPTIONS.map((opt) => (
+                        {getMakeupOptions(avatarGender).map((opt) => (
                           <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
                         ))}
                       </SelectContent>
@@ -1880,13 +1929,27 @@ function InfluencerManager() {
   const [heroCompareMode, setHeroCompareMode] = useState(false);
   
   // Influencer creation state
-  const [newInfluencer, setNewInfluencer] = useState({ 
+  const defaultNewInfluencer = {
     name: "", gender: "female", ethnicity: "african", face_embedding: "", body_type: "tall_editorial",
     style_profile: "High-End Editorial", pose_style: "Dynamic Fashion",
-    complexion: "", hair: "", makeup: ""
-  });
+    complexion: "default", hair: "default", makeup: "default"
+  };
+  const [newInfluencer, setNewInfluencer] = useState(defaultNewInfluencer);
   const [identityPhoto, setIdentityPhoto] = useState<File | null>(null);
+  const [identityPhotoPreview, setIdentityPhotoPreview] = useState<string>("");
+  const identityPhotoInputRef = useRef<HTMLInputElement>(null);
   const [generatingIdentity, setGeneratingIdentity] = useState(false);
+
+  const handleIdentityPhotoChange = (file: File | null) => {
+    if (identityPhotoPreview) {
+      URL.revokeObjectURL(identityPhotoPreview);
+    }
+    setIdentityPhoto(file);
+    setIdentityPhotoPreview(file ? URL.createObjectURL(file) : "");
+    if (!file && identityPhotoInputRef.current) {
+      identityPhotoInputRef.current.value = "";
+    }
+  };
   const [campaignFidelityScore, setCampaignFidelityScore] = useState<number | null>(null);
   const [galleryPage, setGalleryPage] = useState(1);
   const GALLERY_PAGE_SIZE = 8;
@@ -1936,10 +1999,21 @@ function InfluencerManager() {
     if (!editInfluencer) return;
     setSavingEdit(true);
     try {
-      const { error } = await supabase.from("influencers").update(editForm).eq("id", editInfluencer.id);
+      const { name, gender, ethnicity, complexion, hair, makeup, body_type, style_profile, pose_style } = editForm;
+      const mergedMetadata = {
+        ...(editInfluencer.metadata || {}),
+        body_type: body_type ?? editInfluencer.metadata?.body_type ?? "tall_editorial",
+        style_profile: style_profile ?? editInfluencer.metadata?.style_profile ?? "High-End Editorial",
+        pose_style: pose_style ?? editInfluencer.metadata?.pose_style ?? "Dynamic Fashion",
+        complexion: normalizeStyleOption(complexion),
+        hair: normalizeStyleOption(hair),
+        makeup: normalizeStyleOption(makeup),
+      };
+      const updatePayload = { name, gender, ethnicity, metadata: mergedMetadata };
+      const { error } = await supabase.from("influencers").update(updatePayload).eq("id", editInfluencer.id);
       if (error) throw error;
       queryClient.invalidateQueries({ queryKey: ["influencers"] });
-      if (selectedInfluencer?.id === editInfluencer.id) setSelectedInfluencer({ ...editInfluencer, ...editForm });
+      if (selectedInfluencer?.id === editInfluencer.id) setSelectedInfluencer({ ...editInfluencer, ...updatePayload });
       setEditInfluencer(null);
       toast({ title: "Model updated", description: "Identity details have been saved." });
     } catch (err: any) {
@@ -2201,16 +2275,17 @@ function InfluencerManager() {
         base64Photo = await fileToBase64(identityPhoto);
       }
 
-      const normalizedComplexion = newInfluencer.complexion === "default" ? "" : newInfluencer.complexion;
-      const normalizedHair = newInfluencer.hair === "default" ? "" : newInfluencer.hair;
-      const normalizedMakeup = newInfluencer.makeup === "default" ? "" : newInfluencer.makeup;
+      const normalizedComplexion = normalizeStyleOption(newInfluencer.complexion);
+      const normalizedHair = normalizeStyleOption(newInfluencer.hair);
+      const normalizedMakeup = normalizeStyleOption(newInfluencer.makeup);
 
-      // 1. Generate identity reference image
+      // 1. Generate identity reference image (applying ALL selected settings even when using an uploaded photo)
       const { data: imgData, error: imgError } = await supabase.functions.invoke("ugc-generate", {
         body: { 
           action: "generate-avatar", 
           gender: newInfluencer.gender, 
           ethnicity: newInfluencer.ethnicity,
+          bodyType: newInfluencer.body_type,
           complexion: normalizedComplexion,
           skinTone: normalizedComplexion,
           hair: normalizedHair,
@@ -2218,13 +2293,13 @@ function InfluencerManager() {
           makeup: normalizedMakeup,
           setting: "studio-portrait",
           avatarImageBase64: base64Photo,
-          useExactPhoto: !!base64Photo
+          useExactPhoto: false
         }
       });
       if (imgError) throw imgError;
       if (imgData?.error) throw new Error(imgData.error);
 
-      // 2. Save identity
+      // 2. Save identity (body_type, style_profile, pose_style, complexion, hair, makeup live in metadata JSONB)
       const { error: insError } = await supabase.from("influencers").insert({
         name: newInfluencer.name,
         gender: newInfluencer.gender,
@@ -2244,7 +2319,8 @@ function InfluencerManager() {
 
       queryClient.invalidateQueries({ queryKey: ["influencers"] });
       setShowCreate(false);
-      setIdentityPhoto(null);
+      setNewInfluencer(defaultNewInfluencer);
+      handleIdentityPhotoChange(null);
       toast({ title: "Influencer identity locked!" });
     } catch (err: any) {
       toast({ title: "Failed to create identity", description: err.message, variant: "destructive" });
@@ -2290,7 +2366,7 @@ function InfluencerManager() {
                       <DropdownMenuItem onClick={e => { e.stopPropagation(); setViewInfluencer(inf); }}>
                         <Eye className="w-3.5 h-3.5 mr-2" /> View
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={e => { e.stopPropagation(); setEditForm({ name: inf.name, gender: inf.gender, ethnicity: inf.ethnicity, body_type: inf.body_type, style_profile: inf.style_profile, pose_style: inf.pose_style }); setEditInfluencer(inf); }}>
+                      <DropdownMenuItem onClick={e => { e.stopPropagation(); setEditForm({ name: inf.name, gender: inf.gender, ethnicity: inf.ethnicity, body_type: inf.body_type || inf.metadata?.body_type || "tall_editorial", style_profile: inf.style_profile || inf.metadata?.style_profile || "High-End Editorial", pose_style: inf.pose_style || inf.metadata?.pose_style || "Dynamic Fashion", complexion: inf.metadata?.complexion || "default", hair: inf.metadata?.hair || "default", makeup: inf.metadata?.makeup || "default" }); setEditInfluencer(inf); }}>
                         <Pencil className="w-3.5 h-3.5 mr-2" /> Edit
                       </DropdownMenuItem>
                       <DropdownMenuItem
@@ -2337,9 +2413,12 @@ function InfluencerManager() {
                   {[
                     { label: "Gender", value: viewInfluencer.gender },
                     { label: "Ethnicity", value: viewInfluencer.ethnicity },
-                    { label: "Body Type", value: viewInfluencer.body_type },
-                    { label: "Style", value: viewInfluencer.style_profile },
-                    { label: "Pose", value: viewInfluencer.pose_style },
+                    { label: "Body Type", value: viewInfluencer.body_type || viewInfluencer.metadata?.body_type },
+                    { label: "Complexion", value: viewInfluencer.metadata?.complexion || "Default" },
+                    { label: "Hair", value: viewInfluencer.metadata?.hair || "Default" },
+                    { label: "Makeup", value: viewInfluencer.metadata?.makeup || "Default" },
+                    { label: "Style", value: viewInfluencer.style_profile || viewInfluencer.metadata?.style_profile },
+                    { label: "Pose", value: viewInfluencer.pose_style || viewInfluencer.metadata?.pose_style },
                   ].map(row => (
                     <div key={row.label} className="bg-muted/40 rounded-lg p-2">
                       <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold mb-0.5">{row.label}</p>
@@ -2378,8 +2457,8 @@ function InfluencerManager() {
                 <div className="grid grid-cols-2 gap-3">
                   {([
                     { key: "gender", label: "Gender", options: ["female", "male", "non-binary"] },
-                    { key: "ethnicity", label: "Ethnicity", options: ["african", "asian", "caucasian", "latina", "mixed"] },
-                    { key: "body_type", label: "Body Type", options: ["tall_editorial", "petite", "curvy", "athletic"] },
+                    { key: "ethnicity", label: "Ethnicity", options: ["african", "caucasian", "asian", "hispanic", "latina", "mixed"] },
+                    { key: "body_type", label: "Body Type", options: ["tall_editorial", "athletic", "curvy", "petite", "plus_size"] },
                     { key: "style_profile", label: "Style", options: ["High-End Editorial", "Streetwear", "Casual Chic", "Minimalist"] },
                   ] as { key: string; label: string; options: string[] }[]).map(field => (
                     <div key={field.key}>
@@ -2393,6 +2472,36 @@ function InfluencerManager() {
                       </select>
                     </div>
                   ))}
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Complexion</label>
+                    <select
+                      value={editForm.complexion || "default"}
+                      onChange={e => setEditForm((f: any) => ({ ...f, complexion: e.target.value }))}
+                      className="w-full mt-1 text-sm bg-muted/40 border border-border rounded-lg px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    >
+                      {AVATAR_SKIN_TONE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Hair</label>
+                    <select
+                      value={editForm.hair || "default"}
+                      onChange={e => setEditForm((f: any) => ({ ...f, hair: e.target.value }))}
+                      className="w-full mt-1 text-sm bg-muted/40 border border-border rounded-lg px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    >
+                      {getHairstyleOptions(editForm.gender).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </div>
+                  <div className="col-span-2">
+                    <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Makeup</label>
+                    <select
+                      value={editForm.makeup || "default"}
+                      onChange={e => setEditForm((f: any) => ({ ...f, makeup: e.target.value }))}
+                      className="w-full mt-1 text-sm bg-muted/40 border border-border rounded-lg px-2 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    >
+                      {getMakeupOptions(editForm.gender).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </div>
                 </div>
                 <div className="flex gap-2 pt-2">
                   <Button variant="outline" className="flex-1" onClick={() => setEditInfluencer(null)}>Cancel</Button>
@@ -2902,7 +3011,7 @@ function InfluencerManager() {
 
       {/* CREATE INFLUENCER DIALOG */}
       <Dialog open={showCreate} onOpenChange={setShowCreate}>
-        <DialogContent className="max-w-md rounded-2xl p-6">
+        <DialogContent className="max-w-md rounded-2xl p-6 max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-heading text-xl font-bold">Lock New Identity</DialogTitle>
             <p className="text-sm text-muted-foreground font-body">Create a persistent AI persona for your brand campaigns.</p>
@@ -2919,7 +3028,25 @@ function InfluencerManager() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Gender</label>
+                <Select
+                  value={newInfluencer.gender}
+                  onValueChange={v => setNewInfluencer(f => ({
+                    ...f,
+                    gender: v,
+                    hair: v === "male" && f.hair && !MALE_RECOMMENDED_HAIRSTYLES.has(f.hair) ? "default" : f.hair,
+                    makeup: v === "male" && f.makeup && f.makeup !== "default" && f.makeup !== "natural minimal" && f.makeup !== "dewy skin" ? "default" : f.makeup,
+                  }))}
+                >
+                  <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="female">Female</SelectItem>
+                    <SelectItem value="male">Male</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="space-y-1.5">
                 <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">Ethnicity</label>
                 <Select value={newInfluencer.ethnicity} onValueChange={v => setNewInfluencer(f => ({ ...f, ethnicity: v }))}>
@@ -2963,7 +3090,7 @@ function InfluencerManager() {
                 <Select value={newInfluencer.hair} onValueChange={v => setNewInfluencer(f => ({ ...f, hair: v }))}>
                   <SelectTrigger className="rounded-xl text-xs h-9"><SelectValue placeholder="Default" /></SelectTrigger>
                   <SelectContent>
-                    {AVATAR_HAIRSTYLE_OPTIONS.map((opt) => (
+                    {getHairstyleOptions(newInfluencer.gender).map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
                     ))}
                   </SelectContent>
@@ -2974,7 +3101,7 @@ function InfluencerManager() {
                 <Select value={newInfluencer.makeup} onValueChange={v => setNewInfluencer(f => ({ ...f, makeup: v }))}>
                   <SelectTrigger className="rounded-xl text-xs h-9"><SelectValue placeholder="Default" /></SelectTrigger>
                   <SelectContent>
-                    {AVATAR_MAKEUP_OPTIONS.map((opt) => (
+                    {getMakeupOptions(newInfluencer.gender).map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
                     ))}
                   </SelectContent>
@@ -2987,13 +3114,26 @@ function InfluencerManager() {
                 📸 Use Your Own Photo (Recommended)
               </label>
               <Input 
+                ref={identityPhotoInputRef}
                 type="file" 
                 accept="image/*" 
-                onChange={e => e.target.files && setIdentityPhoto(e.target.files[0])}
+                onChange={e => handleIdentityPhotoChange(e.target.files?.[0] || null)}
                 className="rounded-xl file:bg-primary file:text-primary-foreground file:border-0 file:rounded-md file:px-3 file:py-1 file:mr-3 hover:file:bg-primary/90 text-sm cursor-pointer border-dashed border-2 bg-muted/10 h-14"
               />
+              {identityPhotoPreview && (
+                <div className="flex items-center gap-3 p-2 bg-card rounded-lg border mt-2">
+                  <img src={identityPhotoPreview} alt="Identity reference" className="w-12 h-12 rounded-lg object-cover" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-semibold text-emerald-700">✓ Reference photo attached</p>
+                    <p className="text-[10px] text-muted-foreground truncate">{identityPhoto?.name}</p>
+                  </div>
+                  <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => handleIdentityPhotoChange(null)}>
+                    <X className="w-3 h-3" />
+                  </Button>
+                </div>
+              )}
               <p className="text-[10px] text-muted-foreground font-body">
-                Upload YOUR photo to use as the creator, or generate an AI avatar. The avatar will wear your actual product.
+                Upload your photo to lock the face — all selected settings above (Gender, Ethnicity, Body Type, Complexion, Hair, Makeup) will be applied.
               </p>
             </div>
 
