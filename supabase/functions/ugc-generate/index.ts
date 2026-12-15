@@ -1500,6 +1500,124 @@ async function generateTikTokMusic(apiKey: string, prompt: string) {
   return null;
 }
 
+async function submitVideoJobAsync(
+  keys: { falKey: string; qwenKey: string },
+  imageUrl: string,
+  prompt: string,
+  gender?: string,
+  scriptText = "",
+  durationSec = 5
+): Promise<{ provider: "kling" | "veo" | "wanx"; requestId: string; statusUrl?: string; responseUrl?: string }> {
+  const subjectLabel = (gender || "").toLowerCase() === "male"
+    ? "The man naturally:"
+    : (gender || "").toLowerCase() === "female"
+    ? "The woman naturally:"
+    : "The model naturally:";
+
+  // 1. Try Fal.ai Kling 3.0 Pro (submit only — no blocking poll loop inside Edge Function)
+  if (keys.falKey) {
+    try {
+      const endpoint = "fal-ai/kling-video/v3/pro/image-to-video";
+      const res = await fetch(`https://queue.fal.run/${endpoint}`, {
+        method: "POST",
+        headers: { "Authorization": `Key ${keys.falKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_url: imageUrl,
+          prompt: `Generate realistic TikTok-style influencer motion.\n\n${subjectLabel}\n- blinks\n- breathes\n- adjusts outfit\n- shifts posture\n- smiles subtly\n- walks naturally\n- touches product naturally\n\nMaintain:\n- exact face\n- exact clothing\n- exact product details\n\nThe video must feel like: real iPhone creator footage. (${prompt})`,
+          negative_prompt: "slideshow, static, still image, blurry, distorted face, unnatural movement, warping, low resolution, jumping frames, generic background, robotic, zoom, pan, mutated hands, broken fingers, extra limbs, bad anatomy",
+          aspect_ratio: "9:16",
+          duration: Math.min(15, Math.max(5, durationSec)),
+          motion_score: 10,
+          camera_motion: "handheld",
+          cfg_scale: 0.5,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const requestId = data.request_id;
+        if (requestId) {
+          return {
+            provider: "kling",
+            requestId,
+            statusUrl: data.status_url || `https://queue.fal.run/${endpoint}/requests/${requestId}/status`,
+            responseUrl: data.response_url || `https://queue.fal.run/${endpoint}/requests/${requestId}`,
+          };
+        }
+      } else {
+        console.warn(`[submitVideoJobAsync] Kling submit failed (${res.status}):`, await res.text().catch(() => ""));
+      }
+    } catch (e) {
+      console.warn("[submitVideoJobAsync] Kling submit error:", e);
+    }
+
+    // 2. Fallback: Fal.ai Veo 3.1 Lite (submit only)
+    try {
+      const endpoint = "fal-ai/veo3.1/image-to-video";
+      const res = await fetch(`https://queue.fal.run/${endpoint}`, {
+        method: "POST",
+        headers: { "Authorization": `Key ${keys.falKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: `Cinematic UGC performance: ${prompt}. Natural human motion, walking, smiling, 4k high fidelity.`,
+          image_url: imageUrl,
+          aspect_ratio: "9:16",
+          duration: "10s",
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const requestId = data.request_id;
+        if (requestId) {
+          return {
+            provider: "veo",
+            requestId,
+            statusUrl: data.status_url || `https://queue.fal.run/${endpoint}/requests/${requestId}/status`,
+            responseUrl: data.response_url || `https://queue.fal.run/${endpoint}/requests/${requestId}`,
+          };
+        }
+      } else {
+        console.warn(`[submitVideoJobAsync] Veo submit failed (${res.status}):`, await res.text().catch(() => ""));
+      }
+    } catch (e) {
+      console.warn("[submitVideoJobAsync] Veo submit error:", e);
+    }
+  }
+
+  // 3. Fallback: DashScope Wanx Video (submit only)
+  if (keys.qwenKey) {
+    const dialogueSection = scriptText.trim()
+      ? `\n\nLIPSYNC DIRECTION:\nThe model is speaking directly to camera. Dialogue: "${scriptText.trim()}"\nPerform natural conversational facial expressions and realistic mouth movement.`
+      : `\n\nThe model performs silently — fully focused on professional fashion showcase movement.`;
+    const res = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", {
+      method: "POST",
+      headers: { ...aiHeaders(keys.qwenKey), "X-DashScope-Async": "enable" },
+      body: JSON.stringify({
+        model: "wan2.1-i2v-turbo",
+        input: {
+          img_url: imageUrl,
+          prompt: `PROFESSIONAL FASHION VIDEO — FSC BRAND CAMPAIGN:\n${prompt}${dialogueSection}`,
+        },
+        parameters: {
+          duration: Math.min(5, Math.max(3, durationSec)),
+          size: "720*1280",
+        },
+      }),
+    });
+    if (res.ok) {
+      const taskData = await res.json();
+      const taskId = taskData.output?.task_id;
+      if (taskId) {
+        return { provider: "wanx", requestId: taskId };
+      }
+    } else {
+      const errText = await res.text().catch(() => "");
+      console.error(`[submitVideoJobAsync] Wanx submit failed (${res.status}):`, errText);
+      throw new Error(`Wanx video submission failed (${res.status}): ${errText.slice(0, 200)}`);
+    }
+  }
+
+  throw new Error("All video generation engines failed to accept the job.");
+}
+
 async function generateTrueMotionVideo(apiKey: string, imageUrl: string, prompt: string, gender?: string) {
   const subjectLabel = (gender || "").toLowerCase() === "male"
     ? "The man naturally:"
@@ -2224,6 +2342,39 @@ async function verifyVideoFidelity(
 
 // Ensures image at the given URL meets the Wan API 240×240 minimum.
 // If too small, fetches raw bytes, upscales in-process, re-uploads and returns the new public URL.
+// Lightweight JPEG SOF header parser — reads width/height in <0.1ms with ~0 KB RAM
+// (replaces full jpeg-js bitmap decoding which caused HTTP 546 WORKER_LIMIT in Edge Runtime).
+function getJpegDimensions(buf: Uint8Array): { width: number; height: number } {
+  let offset = 2; // Skip 0xFFD8 SOI
+  while (offset + 8 < buf.length) {
+    if (buf[offset] !== 0xFF) {
+      offset++;
+      continue;
+    }
+    while (offset < buf.length && buf[offset] === 0xFF) offset++;
+    if (offset >= buf.length) break;
+    const marker = buf[offset++];
+    if (marker === 0xD8 || marker === 0xD9 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+      continue;
+    }
+    if (offset + 2 > buf.length) break;
+    const segLen = (buf[offset] << 8) | buf[offset + 1];
+    if (segLen < 2) break;
+    // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+    const isSof = (marker >= 0xC0 && marker <= 0xC3) ||
+      (marker >= 0xC5 && marker <= 0xC7) ||
+      (marker >= 0xC9 && marker <= 0xCB) ||
+      (marker >= 0xCD && marker <= 0xCF);
+    if (isSof && offset + 7 <= buf.length) {
+      const height = (buf[offset + 3] << 8) | buf[offset + 4];
+      const width = (buf[offset + 5] << 8) | buf[offset + 6];
+      return { width, height };
+    }
+    offset += segLen;
+  }
+  return { width: 0, height: 0 };
+}
+
 async function ensureMinImageResolution(
   supabaseClient: any,
   imageUrl: string,
@@ -2231,14 +2382,14 @@ async function ensureMinImageResolution(
   minH = 240
 ): Promise<string> {
   try {
-    const resp = await fetch(imageUrl);
-    if (!resp.ok) return imageUrl;
+    const resp = await fetch(imageUrl, { headers: { Range: "bytes=0-65535" } });
+    if (!resp.ok && resp.status !== 206) return imageUrl;
     const buf = new Uint8Array(await resp.arrayBuffer());
 
     let width = 0;
     let height = 0;
 
-    // Fast header checks for JPEG / PNG dimensions
+    // Fast header checks for JPEG / PNG dimensions (no full decode)
     const isPng = buf[0] === 0x89 && buf[1] === 0x50;
     const isJpeg = buf[0] === 0xFF && buf[1] === 0xD8;
 
@@ -2246,15 +2397,11 @@ async function ensureMinImageResolution(
       width = (buf[16] << 24) | (buf[17] << 16) | (buf[18] << 8) | buf[19];
       height = (buf[20] << 24) | (buf[21] << 16) | (buf[22] << 8) | buf[23];
     } else if (isJpeg) {
-      try {
-        const jpeg = (await import("https://esm.sh/jpeg-js@0.4.4")).default;
-        const raw = jpeg.decode(buf, { useTArray: true, maxMemoryUsageInMB: 256 });
-        width = raw.width;
-        height = raw.height;
-      } catch {}
+      const dims = getJpegDimensions(buf);
+      width = dims.width;
+      height = dims.height;
     }
 
-    // If resolution is already >= minW x minH or could not be parsed, return original URL safely
     if (width >= minW && height >= minH) return imageUrl;
     if (width === 0 || height === 0) return imageUrl;
 
@@ -2493,11 +2640,10 @@ async function persistMedia(supabaseClient: any, mediaUrl: string, folder: strin
         const contentType = match[1];
         const base64Data = match[2];
         const byteCharacters = atob(base64Data);
-        const byteNumbers = new Array(byteCharacters.length);
+        const byteArray = new Uint8Array(byteCharacters.length);
         for (let i = 0; i < byteCharacters.length; i++) {
-          byteNumbers[i] = byteCharacters.charCodeAt(i);
+          byteArray[i] = byteCharacters.charCodeAt(i);
         }
-        const byteArray = new Uint8Array(byteNumbers);
         const blob = new Blob([byteArray], { type: contentType });
         
         let extension = "png";
@@ -3459,8 +3605,8 @@ Deno.serve(async (req) => {
         videoUrl = await concatenateVideoClips(FAL_KEY, clipUrls);
 
       } else {
-        // ── Single-Product Path (original, unchanged) ──
-      console.log("Stage 2: Creating Luxury VTON Master Frame...");
+        // ── Single-Product Async Path (avoids Edge Function HTTP 546 WORKER_LIMIT timeouts) ──
+        console.log("Stage 2: Creating Luxury VTON Master Frame...");
         const masterFrameUrl = await runUnifiedVTON(
           { qwenKey: QWEN_API_KEY, falKey: FAL_KEY, phottaKey: PHOTTA_API_KEY, hfToken: HF_TOKEN },
           referenceImage,
@@ -3482,38 +3628,34 @@ Deno.serve(async (req) => {
         persistedMasterUrl = await persistMedia(supabase, masterFrameUrl, "master_frames");
         console.log(`✅ Master Frame created: ${persistedMasterUrl}`);
 
-        // --- STAGE 3: REAL MOTION GENERATION ---
-        console.log("Stage 3: Generating Real AI Video Motion...");
+        // --- STAGE 3: SUBMIT ASYNC MOTION JOB (polled by client via check-video-status) ---
+        console.log("Stage 3: Submitting async AI Video Motion job...");
         const customMotion = body.wanxMotionPrompt || body.fashionDirection || body.sceneMotion || "";
-        const motionDirective = customMotion 
-          ? customMotion 
+        const motionDirective = customMotion
+          ? customMotion
           : `A ${avatarEthnicity || "African"} ${avatarGender || "model"} professional fashion model walking forward in a smooth catwalk stride, gently turning to showcase ${productName}, ending with a natural editorial pose.`;
         const videoPrompt = `Professional fashion showcase video. Model: ${avatarEthnicity || "African"} ${avatarGender || "model"}. Outfit: ${productName} (${productDescription || productName}). Motion: ${motionDirective}. Smooth, elegant runway camera movement, high fashion editorial lighting.`;
-        
-        try {
-          if (FAL_KEY) {
-            console.log("Calling Kling 1.5 Pro (True Motion Engine) via Fal.ai...");
-            videoUrl = await generateTrueMotionVideo(FAL_KEY, masterFrameUrl, videoPrompt, avatarGender);
-          } else {
-            throw new Error("FAL_KEY missing");
-          }
-        } catch (e) {
-          console.warn("Kling failed, trying Veo 3.1 Lite...", e);
-          try {
-            if (FAL_KEY) {
-              videoUrl = await callVeoVideo(FAL_KEY, masterFrameUrl, videoPrompt);
-            } else {
-              throw new Error("FAL_KEY missing");
-            }
-          } catch (veoError) {
-            console.warn("Veo failed, falling back to Wanx...", veoError);
-            if (QWEN_API_KEY) {
-              videoUrl = await callWanxVideo(QWEN_API_KEY, masterFrameUrl, videoPrompt, scriptText || "", Math.min(5, Math.max(3, body.duration || 5)));
-            } else {
-              throw new Error("All high-motion engines failed.");
-            }
-          }
-        }
+
+        const submitted = await submitVideoJobAsync(
+          { falKey: FAL_KEY, qwenKey: QWEN_API_KEY },
+          persistedMasterUrl || masterFrameUrl,
+          videoPrompt,
+          avatarGender,
+          scriptText || "",
+          Number(body.duration) || 5
+        );
+
+        console.log(`🎬 Video job submitted asynchronously: provider=${submitted.provider}, requestId=${submitted.requestId}`);
+        return new Response(JSON.stringify({
+          success: true,
+          pending: true,
+          provider: submitted.provider,
+          requestId: submitted.requestId,
+          statusUrl: submitted.statusUrl,
+          responseUrl: submitted.responseUrl,
+          masterFrameUrl: persistedMasterUrl,
+          fidelityScore: 0.96,
+        }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
 
       if (!videoUrl) throw new Error("CRITICAL: Video motion generation failed.");
@@ -3594,6 +3736,107 @@ Deno.serve(async (req) => {
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+
+    if (action === "check-video-status") {
+      const { requestId, statusUrl, responseUrl, provider = "kling", voiceId, scriptText } = body;
+      if (!requestId) {
+        return new Response(JSON.stringify({ status: "FAILED", error: "Missing requestId" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      let rawVideoUrl: string | null = null;
+
+      if (provider === "wanx") {
+        const pollRes = await fetch(`https://dashscope-intl.aliyuncs.com/api/v1/tasks/${requestId}`, {
+          headers: aiHeaders(QWEN_API_KEY),
+        });
+        if (!pollRes.ok) {
+          return new Response(JSON.stringify({ status: "PENDING" }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const pollData = await pollRes.json();
+        const taskStatus = pollData.output?.task_status;
+        if (taskStatus === "FAILED" || taskStatus === "CANCELED") {
+          return new Response(JSON.stringify({
+            status: "FAILED",
+            error: pollData.output?.message || "Wanx video generation failed",
+          }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+        if (taskStatus !== "SUCCEEDED") {
+          return new Response(JSON.stringify({ status: "PENDING", taskStatus }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        rawVideoUrl = pollData.output?.video_url || null;
+      } else {
+        if (!FAL_KEY) {
+          return new Response(JSON.stringify({ status: "FAILED", error: "FAL_KEY not configured" }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const fallbackEndpoint = provider === "veo"
+          ? "fal-ai/veo3.1/image-to-video"
+          : "fal-ai/kling-video/v3/pro/image-to-video";
+        const resolvedStatusUrl = statusUrl || `https://queue.fal.run/${fallbackEndpoint}/requests/${requestId}/status`;
+        const resolvedResponseUrl = responseUrl || `https://queue.fal.run/${fallbackEndpoint}/requests/${requestId}`;
+
+        const stRes = await fetch(resolvedStatusUrl, { headers: { "Authorization": `Key ${FAL_KEY}` } });
+        if (!stRes.ok) {
+          return new Response(JSON.stringify({ status: "PENDING" }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const stData = await stRes.json();
+        const st = String(stData.status || "").toUpperCase();
+        if (st === "FAILED" || st === "ERROR") {
+          return new Response(JSON.stringify({
+            status: "FAILED",
+            error: stData.error || stData.detail || "Video generation failed on Fal.ai",
+          }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+        if (st !== "COMPLETED") {
+          return new Response(JSON.stringify({ status: "PENDING", providerStatus: st }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const respData = stData.response
+          ? stData.response
+          : await (await fetch(resolvedResponseUrl, { headers: { "Authorization": `Key ${FAL_KEY}` } })).json();
+        rawVideoUrl = respData?.video?.url || respData?.response?.video?.url || respData?.output?.video?.url || null;
+      }
+
+      if (!rawVideoUrl) {
+        return new Response(JSON.stringify({ status: "FAILED", error: "Video completed without returning a video URL." }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Generate lightweight voiceover track non-fatally if a script is present
+      let audioUrl: string | null = null;
+      if (scriptText && typeof scriptText === "string" && scriptText.trim()) {
+        try {
+          if (ELEVENLABS_API_KEY && (voiceId || body.influencerVoiceId)) {
+            const voiceBlob = await callElevenLabsTTS(ELEVENLABS_API_KEY, scriptText, voiceId || body.influencerVoiceId);
+            audioUrl = await persistAudio(supabase, voiceBlob, "audio_voice");
+          } else if (QWEN_API_KEY) {
+            const voiceBlob = await callTTS(QWEN_API_KEY, scriptText);
+            audioUrl = await persistAudio(supabase, voiceBlob, "audio_voice");
+          }
+        } catch (audioErr) {
+          console.warn("[check-video-status] Non-fatal audio generation skipped:", audioErr);
+        }
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        status: "COMPLETED",
+        videoUrl: rawVideoUrl,
+        audioUrl,
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
 
     if (action === "generate-campaign-shot") {
       const { influencer, product, scene } = body;

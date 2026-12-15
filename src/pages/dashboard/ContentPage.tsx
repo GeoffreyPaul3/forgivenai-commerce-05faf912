@@ -848,6 +848,7 @@ function UGCStudio() {
   const [avatarMakeup, setAvatarMakeup] = useState("");
   const [avatarSkinTone, setAvatarSkinTone] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
+  const [selectedInfluencerId, setSelectedInfluencerId] = useState<string>("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadedPreview, setUploadedPreview] = useState("");
   const [script, setScript] = useState("");
@@ -870,9 +871,32 @@ function UGCStudio() {
   const audioElementRef = useRef<HTMLAudioElement>(null);
 
   const { data: allProducts } = useAllProducts();
+  const { data: savedInfluencers = [] } = useQuery({
+    queryKey: ["influencers"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("influencers").select("*").order("created_at", { ascending: false });
+      if (error) throw error;
+      return data || [];
+    },
+  });
   const selectedProd = allProducts?.find((p: any) => p.id === selectedProduct);
+  const selectedSavedInfluencer = savedInfluencers.find((i: any) => i.id === selectedInfluencerId);
   const currentAvatar = uploadedPreview || avatarUrl;
   const avatarDescription = `${avatarEthnicity} ${avatarGender} fashion influencer, stylish and authentic`;
+
+  const selectSavedInfluencer = (inf: any) => {
+    if (!inf?.avatar_url) return;
+    clearUpload();
+    setSelectedInfluencerId(inf.id);
+    setAvatarUrl(inf.avatar_url);
+    if (inf.gender) setAvatarGender(inf.gender);
+    if (inf.ethnicity) setAvatarEthnicity(inf.ethnicity);
+    const meta = inf.metadata || {};
+    setAvatarHairstyle(meta.hair || "default");
+    setAvatarMakeup(meta.makeup || "default");
+    setAvatarSkinTone(meta.complexion || "default");
+    toast({ title: `Model locked: ${inf.name}`, description: "Using saved influencer identity for this UGC video." });
+  };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -880,6 +904,7 @@ function UGCStudio() {
     setUploadedFile(file);
     setUploadedPreview(URL.createObjectURL(file));
     setAvatarUrl("");
+    setSelectedInfluencerId("");
     toast({ title: "Avatar uploaded!", description: `Using ${file.name} as your avatar reference` });
   };
 
@@ -1066,10 +1091,11 @@ function UGCStudio() {
 
         // Phase 2: Poll check-video-status
         if (varsToGen.length === 1) {
-          toast({ title: "🎬 Video job submitted!", description: "Kling is generating your video. Polling for result..." });
+          const providerLabel = submitData?.provider === "wanx" ? "Wanx" : submitData?.provider === "veo" ? "Veo" : "Kling";
+          toast({ title: "🎬 Video job submitted!", description: `${providerLabel} is generating your video. Polling for result...` });
         }
         
-        const { requestId, statusUrl: jobStatusUrl, responseUrl: jobResponseUrl } = submitData;
+        const { requestId, statusUrl: jobStatusUrl, responseUrl: jobResponseUrl, provider: jobProvider } = submitData;
         let pollAttempt = 0;
         const MAX_POLLS = 90; 
         const POLL_INTERVAL_MS = 4000;
@@ -1083,6 +1109,7 @@ function UGCStudio() {
           const { data: statusData, error: statusError } = await supabase.functions.invoke("ugc-generate", {
             body: {
               action: "check-video-status",
+              provider: jobProvider,
               requestId,
               statusUrl: jobStatusUrl,
               responseUrl: jobResponseUrl,
@@ -1103,7 +1130,7 @@ function UGCStudio() {
             if (statusData?.audioUrl) setAudioTrackUrl(statusData.audioUrl);
             jobCompleted = true;
           } else if (statusData?.status === "FAILED") {
-            throw new Error(statusData.error || "Video generation failed on Fal.ai");
+            throw new Error(statusData.error || "Video generation failed");
           }
         }
         
@@ -1348,8 +1375,50 @@ function UGCStudio() {
                   <User className="w-5 h-5" /> 🔒 Avatar Lock
                 </h3>
                 <p className="text-xs text-muted-foreground font-body">
-                  Upload YOUR photo to use as the creator, or generate an AI avatar. The avatar will hold/wear your actual product.
+                  Pick a saved Influencer model, upload YOUR photo, or generate a new AI avatar. The avatar will hold/wear your actual product.
                 </p>
+
+                {/* Saved Models from Influencers tab */}
+                {savedInfluencers.filter((i: any) => i.avatar_url).length > 0 && (
+                  <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold font-heading text-foreground flex items-center gap-1.5">
+                        <User className="w-3.5 h-3.5 text-primary" /> Saved Influencer Models
+                      </p>
+                      <span className="text-[10px] text-muted-foreground">
+                        {savedInfluencers.filter((i: any) => i.avatar_url).length} available
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-[210px] overflow-y-auto pr-1">
+                      {savedInfluencers.filter((i: any) => i.avatar_url).map((inf: any) => {
+                        const isSelected = selectedInfluencerId === inf.id;
+                        return (
+                          <button
+                            key={inf.id}
+                            type="button"
+                            onClick={() => selectSavedInfluencer(inf)}
+                            className={`relative rounded-lg border-2 p-1 text-left transition-all hover:shadow-sm ${
+                              isSelected ? "border-primary bg-primary/5" : "border-border bg-card hover:border-primary/40"
+                            }`}
+                          >
+                            <div className="aspect-square rounded-md overflow-hidden bg-muted mb-1">
+                              <img src={inf.avatar_url} alt={inf.name} className="w-full h-full object-cover" />
+                            </div>
+                            <p className="text-[10px] font-bold truncate text-center">{inf.name}</p>
+                            <p className="text-[9px] text-muted-foreground capitalize truncate text-center">
+                              {inf.gender || "model"}
+                            </p>
+                            {isSelected && (
+                              <span className="absolute -top-1 -right-1 bg-primary text-primary-foreground rounded-full p-0.5 shadow-sm">
+                                <CheckCircle2 className="w-3 h-3" />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Upload first - primary option */}
                 <div className="rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 p-4 space-y-3">
@@ -1497,8 +1566,10 @@ function UGCStudio() {
 
                 {(avatarUrl) && (
                   <div className="space-y-2">
-                    <Badge className="bg-emerald-500/10 text-emerald-700 text-xs">🔒 Avatar Locked</Badge>
-                    <Button variant="outline" size="sm" className="w-full gap-2" onClick={() => { setAvatarUrl(""); clearUpload(); setVideoUrl(""); }}>
+                    <Badge className="bg-emerald-500/10 text-emerald-700 text-xs">
+                      🔒 Avatar Locked{selectedSavedInfluencer ? `: ${selectedSavedInfluencer.name}` : ""}
+                    </Badge>
+                    <Button variant="outline" size="sm" className="w-full gap-2" onClick={() => { setAvatarUrl(""); setSelectedInfluencerId(""); clearUpload(); setVideoUrl(""); }}>
                       <RefreshCw className="w-3 h-3" /> Reset Avatar
                     </Button>
                   </div>
