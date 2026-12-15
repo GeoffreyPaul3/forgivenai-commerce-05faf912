@@ -87,11 +87,23 @@ describe('Unified Financial Policy V3.0 — Release Acceptance Tests', () => {
     expect(concRec.subtotalB).toBe(13500);
     expect(concRec.roundedPrice).toBeLessThan(17052);
 
-    // Retail discount down to MWK 16,000: protects C, M, K, D and absorbs from CAC
-    const discCosts = computeCosts({ ...V3_BASE_INPUTS, sellingPrice: 16000 });
-    const discProfit = computeProfit({ ...V3_BASE_INPUTS, sellingPrice: 16000 }, discCosts);
+    // Retail discount down to MWK 16,300 (with 8% agent): protects C, M, K, D and committed 800 commission, absorbing from uncommitted CAC
+    const discCosts = computeCosts({ ...V3_BASE_INPUTS, sellingPrice: 16300 });
+    const discProfit = computeProfit({ ...V3_BASE_INPUTS, sellingPrice: 16300 }, discCosts);
     expect(discCosts.marketingCost).toBeLessThan(discCosts.cacEntitlement);
+    expect(discCosts.marketingCost).toBeGreaterThanOrEqual(discCosts.commissionAmount);
     expect(discProfit.realisedContribution).toBeCloseTo(1500, 2);
+
+    // Direct sale (0% agent) discounted to MWK 16,000 preserves full MWK 1,500 markup inside CAC
+    const directDiscCosts = computeCosts({ ...V3_BASE_INPUTS, commissionRate: 0, sellingPrice: 16000 });
+    const directDiscProfit = computeProfit({ ...V3_BASE_INPUTS, commissionRate: 0, sellingPrice: 16000 }, directDiscCosts);
+    expect(directDiscProfit.realisedContribution).toBeCloseTo(1500, 2);
+
+    // Retail discount to MWK 16,000 with 8% agent protects 800 commission and trims contribution by 162.98
+    const agentTightCosts = computeCosts({ ...V3_BASE_INPUTS, sellingPrice: 16000 });
+    const agentTightProfit = computeProfit({ ...V3_BASE_INPUTS, sellingPrice: 16000 }, agentTightCosts);
+    expect(agentTightCosts.marketingCost).toBe(800);
+    expect(agentTightProfit.realisedContribution).toBeCloseTo(1337.0213, 2);
 
     // Severe discount below break-even triggers negative contribution block
     const lossInputs = { ...V3_BASE_INPUTS, sellingPrice: 12000 };
@@ -136,10 +148,16 @@ describe('Unified Financial Policy V3.0 — Release Acceptance Tests', () => {
     expect(lossSens.length).toBeGreaterThan(0);
     expect(lossSens.some((s) => s.key === 'deliveryCost')).toBe(true);
 
-    // Free delivery to customer costs FSC MWK 2,500 (not 0!)
+    // Free delivery to customer costs FSC MWK 2,500 (700 absorbed by uncommitted CAC + 1,800 net contribution drop)
     const freeDelivScenario = DEFAULT_SCENARIOS.find((s) => s.id === 'fsc_funded_delivery')!;
     const scenRes = runScenario(inputs, profit.realisedContribution, freeDelivScenario);
-    expect(scenRes.delta).toBeLessThan(-2000);
+    expect(scenRes.delta).toBeCloseTo(-1800, 1);
+
+    // When CAC is fully committed (15% agent tier), free delivery reduces contribution by the full MWK 2,500
+    const fullCacInputs = { ...inputs, commissionRate: 15 };
+    const fullCacProfit = computeProfit(fullCacInputs, computeCosts(fullCacInputs));
+    const scenResFullCac = runScenario(fullCacInputs, fullCacProfit.realisedContribution, freeDelivScenario);
+    expect(scenResFullCac.delta).toBeCloseTo(-2500, 1);
 
     // Forecast does NOT invent 2 units/day demand
     const forecast = computeForecast(inputs, profit);
