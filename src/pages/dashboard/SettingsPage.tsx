@@ -30,22 +30,25 @@ import {
 } from "@/components/ui/dialog";
 import StaffPositionsManagement from "@/pages/dashboard/settings/StaffPositionsManagement";
 
-// ─── Financial Policies Panel ──────────────────────────────────────────────
+// ─── Financial Policies Panel (Unified Policy V3.0) ─────────────────────────
 const DEFAULT_POLICY = {
   commission_rate: 8,
-  gateway_rate: 2.5,
-  marketing_rate: 3,
-  platform_rate: 1,
-  reserve_rate: 1,
-  tax_rate: 0,
-  packaging_cost: 500,
-  delivery_cost: 2000,
-  operations_cost: 5000,
+  cac_rate: 15,
+  fsc_markup_rate: 15,
+  gateway_rate: 3,
+  vat_pricing_rate: 17.5,
+  vat_turnover_threshold: 50000000,
+  packaging_cost: 1000,
+  delivery_cost: 0,
+  monthly_ordinary_obligations: 0,
+  monthly_contribution_target: 0,
+  selling_days_per_month: 22,
 };
 
 function FinancialPoliciesPanel() {
   const { toast } = useToast();
   const [policy, setPolicy] = useState<Record<string, number>>(DEFAULT_POLICY);
+  const [vatRegistered, setVatRegistered] = useState(false);
   const [policyId, setPolicyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [fetching, setFetching] = useState(true);
@@ -53,23 +56,27 @@ function FinancialPoliciesPanel() {
   useEffect(() => {
     (async () => {
       setFetching(true);
-      const { data, error } = await supabase
+      const { data } = await supabase
         .from("pricing_policies")
         .select("*")
         .eq("is_active", true)
         .maybeSingle();
       if (data) {
-        setPolicyId(data.id);
+        const d: any = data;
+        setPolicyId(d.id);
+        setVatRegistered(!!d.vat_registered);
         setPolicy({
-          commission_rate: data.commission_rate ?? DEFAULT_POLICY.commission_rate,
-          gateway_rate: data.gateway_rate ?? DEFAULT_POLICY.gateway_rate,
-          marketing_rate: data.marketing_rate ?? DEFAULT_POLICY.marketing_rate,
-          platform_rate: data.platform_rate ?? DEFAULT_POLICY.platform_rate,
-          reserve_rate: data.reserve_rate ?? DEFAULT_POLICY.reserve_rate,
-          tax_rate: data.tax_rate ?? DEFAULT_POLICY.tax_rate,
-          packaging_cost: data.packaging_cost ?? DEFAULT_POLICY.packaging_cost,
-          delivery_cost: data.delivery_cost ?? DEFAULT_POLICY.delivery_cost,
-          operations_cost: data.operations_cost ?? DEFAULT_POLICY.operations_cost,
+          commission_rate: d.commission_rate ?? DEFAULT_POLICY.commission_rate,
+          cac_rate: d.cac_rate ?? d.marketing_rate ?? DEFAULT_POLICY.cac_rate,
+          fsc_markup_rate: d.fsc_markup_rate ?? DEFAULT_POLICY.fsc_markup_rate,
+          gateway_rate: d.gateway_rate ?? DEFAULT_POLICY.gateway_rate,
+          vat_pricing_rate: d.vat_pricing_rate ?? d.tax_rate ?? DEFAULT_POLICY.vat_pricing_rate,
+          vat_turnover_threshold: d.vat_turnover_threshold ?? DEFAULT_POLICY.vat_turnover_threshold,
+          packaging_cost: d.packaging_cost ?? DEFAULT_POLICY.packaging_cost,
+          delivery_cost: d.delivery_cost ?? DEFAULT_POLICY.delivery_cost,
+          monthly_ordinary_obligations: d.monthly_ordinary_obligations ?? DEFAULT_POLICY.monthly_ordinary_obligations,
+          monthly_contribution_target: d.monthly_contribution_target ?? DEFAULT_POLICY.monthly_contribution_target,
+          selling_days_per_month: d.selling_days_per_month ?? DEFAULT_POLICY.selling_days_per_month,
         });
       }
       setFetching(false);
@@ -79,22 +86,33 @@ function FinancialPoliciesPanel() {
   const handleSave = async () => {
     setSaving(true);
     try {
+      const payload = {
+        ...policy,
+        policy_version: "3.0",
+        marketing_rate: policy.cac_rate,
+        tax_rate: policy.vat_pricing_rate,
+        vat_registered: vatRegistered,
+        operations_cost: 0,
+        platform_rate: 0,
+        reserve_rate: 0,
+        updated_at: new Date().toISOString(),
+      };
       if (policyId) {
         const { error } = await supabase
           .from("pricing_policies")
-          .update({ ...policy, updated_at: new Date().toISOString() })
+          .update(payload as any)
           .eq("id", policyId);
         if (error) throw error;
       } else {
         const { data, error } = await supabase
           .from("pricing_policies")
-          .insert({ ...policy, is_active: true })
+          .insert({ ...payload, name: "FSC Unified Financial Policy V3.0", is_active: true } as any)
           .select()
           .single();
         if (error) throw error;
         if (data) setPolicyId(data.id);
       }
-      toast({ title: "Financial policies saved", description: "Active pricing policy has been updated." });
+      toast({ title: "Financial policies saved (V3.0)", description: "Unified pricing & allocation rules updated." });
     } catch (e: any) {
       toast({ title: "Save failed", description: e.message, variant: "destructive" });
     } finally {
@@ -103,15 +121,17 @@ function FinancialPoliciesPanel() {
   };
 
   const fields = [
-    { key: "commission_rate",  label: "Agent Commission",       unit: "%",   description: "% of vendor cost paid to agents" },
-    { key: "gateway_rate",     label: "Payment Gateway Fee",    unit: "%",   description: "% of selling price charged by payment gateway" },
-    { key: "marketing_rate",   label: "Marketing / CAC Rate",   unit: "%",   description: "% of vendor cost allocated to customer acquisition" },
-    { key: "platform_rate",    label: "Platform Overhead Rate", unit: "%",   description: "% of selling price reserved for platform costs" },
-    { key: "reserve_rate",     label: "Reserve Rate",           unit: "%",   description: "% allocated to emergency reserve fund" },
-    { key: "tax_rate",         label: "Tax Rate",               unit: "%",   description: "VAT / government tax % on selling price" },
-    { key: "packaging_cost",   label: "Packaging Cost",         unit: "MWK", description: "Fixed cost per item for packaging" },
-    { key: "delivery_cost",    label: "Delivery / Logistics",   unit: "MWK", description: "Fixed cost per item for delivery" },
-    { key: "operations_cost",  label: "Operations Cost",        unit: "MWK", description: "Fixed operations overhead per item" },
+    { key: "cac_rate",                    label: "CAC Allocation (a)",          unit: "%",   description: "% of acquisition cost ring-fenced for CAC & commissions" },
+    { key: "fsc_markup_rate",             label: "FSC Markup (m)",              unit: "%",   description: "% of acquisition cost for FSC contribution (default 15%)" },
+    { key: "commission_rate",             label: "Entry Agent Tier (Tier 1)",   unit: "%",   description: "Base tier rate on acquisition cost (8% / 10% / 12% / 15%)" },
+    { key: "gateway_rate",                label: "Payment Fund Provision (G)",  unit: "%",   description: "% of final selling price allocated to revolving payment fund" },
+    { key: "vat_pricing_rate",            label: "VAT-Ready Allowance (V)",     unit: "%",   description: "17.5% standard-rated pricing allowance (ordinary revenue until registered)" },
+    { key: "vat_turnover_threshold",      label: "VAT Turnover Threshold",      unit: "MWK", description: "Annual taxable turnover alert threshold (MWK 50,000,000)" },
+    { key: "packaging_cost",              label: "Packaging Fund (K)",          unit: "MWK", description: "Revolving packaging allocation per item (default MWK 1,000)" },
+    { key: "delivery_cost",               label: "FSC Delivery Provision (D)",  unit: "MWK", description: "FSC-funded delivery provision per item (default MWK 0)" },
+    { key: "monthly_ordinary_obligations",label: "Monthly Ordinary Obligations",unit: "MWK", description: "Verified essential monthly operating & debt budget (6x reserve target)" },
+    { key: "monthly_contribution_target", label: "Monthly Contribution Target", unit: "MWK", description: "Optional override (0 = auto-derived as obligations ÷ 80%)" },
+    { key: "selling_days_per_month",      label: "Selling Days / Month",        unit: "days",description: "Working days used for daily contribution velocity targets" },
   ];
 
   return (
@@ -119,18 +139,29 @@ function FinancialPoliciesPanel() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h3 className="font-heading text-lg font-semibold flex items-center gap-2">
-            <BarChart2 className="w-5 h-5 text-gold" /> Financial Policies
+            <BarChart2 className="w-5 h-5 text-gold" /> Unified Financial Policy (V3.0)
           </h3>
           <p className="text-sm text-muted-foreground font-body mt-0.5">
-            Live rates read from the <code className="text-xs bg-muted px-1 py-0.5 rounded">pricing_policies</code> table.
-            Changes apply globally to the Profit Intelligence engine.
+            Live server-authoritative rules read from <code className="text-xs bg-muted px-1 py-0.5 rounded">pricing_policies</code>.
+            Stage 1 split: <strong>80% Ordinary / 20% Liquidity (12% Reserve / 5% WC / 3% Debt)</strong>. Stage 2 surplus: <strong>35% Infra / 35% Reinv / 20% Owner / 10% Bonus</strong>.
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVatRegistered(v => !v)}
+            className={`px-3 py-1 rounded-full text-xs font-bold border transition-colors ${
+              vatRegistered
+                ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/30"
+                : "bg-amber-500/10 text-amber-600 border-amber-500/30"
+            }`}
+          >
+            {vatRegistered ? "MRA VAT Registered: ON" : "VAT Unregistered (Ord. Revenue Mode)"}
+          </button>
           {policyId ? (
             <Badge variant="outline" className="text-emerald-500 border-emerald-500/30 bg-emerald-500/5 text-xs">Active Policy Loaded</Badge>
           ) : (
-            <Badge variant="outline" className="text-amber-500 border-amber-500/30 bg-amber-500/5 text-xs">No Active Policy — Using Defaults</Badge>
+            <Badge variant="outline" className="text-amber-500 border-amber-500/30 bg-amber-500/5 text-xs">Using V3.0 Defaults</Badge>
           )}
         </div>
       </div>
@@ -150,11 +181,11 @@ function FinancialPoliciesPanel() {
                 <div className="relative">
                   <input
                     type="number"
-                    step={f.unit === "%" ? "0.1" : "100"}
+                    step={f.unit === "%" ? "0.1" : f.unit === "days" ? "1" : "100"}
                     min={0}
                     value={policy[f.key]}
                     onChange={e => setPolicy(p => ({ ...p, [f.key]: parseFloat(e.target.value) || 0 }))}
-                    className="w-full h-11 rounded-xl bg-background border border-border/60 font-mono font-bold text-sm px-3 pr-12 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/40 transition-all"
+                    className="w-full h-11 rounded-xl bg-background border border-border/60 font-mono font-bold text-sm px-3 pr-14 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/40 transition-all"
                   />
                   <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-black text-muted-foreground/50 pointer-events-none">{f.unit}</span>
                 </div>
@@ -166,10 +197,10 @@ function FinancialPoliciesPanel() {
           <div className="flex items-center justify-between pt-2 border-t border-border/50">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Zap className="w-3.5 h-3.5 text-primary" />
-              Changes are applied immediately to future profit calculations
+              Historical paid orders preserve their original policy snapshot
             </div>
             <Button onClick={handleSave} disabled={saving} className="gap-2 h-10 px-5 rounded-xl font-bold text-sm">
-              {saving ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : <><Check className="w-4 h-4" /> Save Policy</>}
+              {saving ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : <><Check className="w-4 h-4" /> Save V3.0 Policy</>}
             </Button>
           </div>
         </>

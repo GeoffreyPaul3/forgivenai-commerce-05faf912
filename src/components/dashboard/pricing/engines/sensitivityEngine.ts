@@ -2,57 +2,105 @@ import { PricingInputs, CostBreakdown, ProfitResult, SensitivityFactor } from '.
 import { computeCosts } from './costEngine';
 import { computeProfit } from './profitEngine';
 
+/**
+ * V3.0 Sensitivity Engine (Section 9):
+ * Runs on BOTH profitable and loss-making items.
+ * Uses +1% perturbation for non-zero inputs and absolute step perturbation for zero-valued inputs
+ * (e.g., +MWK 100 on zero fixed costs, +0.5% on zero rate fields) so every driver is measurable.
+ */
 export function computeSensitivity(inputs: PricingInputs, costs: CostBreakdown, profit: ProfitResult): SensitivityFactor[] {
-  // If no profit, sensitivity is not meaningful
-  if (profit.netProfit <= 0 || inputs.sellingPrice <= 0) return [];
+  const effectivePrice = inputs.sellingPrice > 0 ? inputs.sellingPrice : costs.recommendedPrice;
+  if (effectivePrice <= 0) return [];
 
-  const factors: { key: keyof CostBreakdown; label: string; isRate?: boolean; rateKey?: keyof PricingInputs }[] = [
-    { key: 'vendorCost', label: 'Vendor Cost' },
-    { key: 'operationsCost', label: 'Operations Cost' },
-    { key: 'packagingCost', label: 'Packaging Cost' },
-    { key: 'deliveryCost', label: 'Delivery Cost' },
-    { key: 'gatewayFee', label: 'Gateway Fee', isRate: true, rateKey: 'gatewayRate' },
-    { key: 'marketingCost', label: 'Marketing', isRate: true, rateKey: 'marketingRate' },
-    { key: 'commissionAmount', label: 'Agent Commission', isRate: true, rateKey: 'commissionRate' },
+  const drivers: Array<{
+    key: string;
+    label: string;
+    currentValue: number;
+    mutate: (i: PricingInputs) => { next: PricingInputs; label: string };
+  }> = [
+    {
+      key: 'vendorCost',
+      label: 'Acquisition Cost',
+      currentValue: costs.acquisitionCost,
+      mutate: (i) => ({
+        next: i.rightsType === 'fsc_owned' && i.landedCost
+          ? { ...i, landedCost: i.landedCost * 1.01 }
+          : { ...i, vendorCost: i.vendorCost * 1.01 },
+        label: '+1%',
+      }),
+    },
+    {
+      key: 'packagingCost',
+      label: 'Packaging Provision',
+      currentValue: costs.packagingCost,
+      mutate: (i) => i.packagingCost > 0
+        ? { next: { ...i, packagingCost: i.packagingCost * 1.01 }, label: '+1%' }
+        : { next: { ...i, packagingCost: 100 }, label: '+MWK 100' },
+    },
+    {
+      key: 'deliveryCost',
+      label: 'FSC Delivery Provision',
+      currentValue: costs.deliveryCost,
+      mutate: (i) => i.deliveryCost > 0
+        ? { next: { ...i, deliveryCost: i.deliveryCost * 1.01 }, label: '+1%' }
+        : { next: { ...i, deliveryCost: 500 }, label: '+MWK 500' },
+    },
+    {
+      key: 'gatewayRate',
+      label: 'Payment Provision',
+      currentValue: costs.gatewayFee,
+      mutate: (i) => i.gatewayRate > 0
+        ? { next: { ...i, gatewayRate: i.gatewayRate * 1.01 }, label: '+1% rel' }
+        : { next: { ...i, gatewayRate: 0.5 }, label: '+0.5%' },
+    },
+    {
+      key: 'taxRate',
+      label: 'VAT-Ready Rate',
+      currentValue: costs.vatEquivalent,
+      mutate: (i) => i.taxRate > 0
+        ? { next: { ...i, taxRate: i.taxRate * 1.01 }, label: '+1% rel' }
+        : { next: { ...i, taxRate: 1.0, taxClassification: 'standard' }, label: '+1.0%' },
+    },
+    {
+      key: 'cacRate',
+      label: 'CAC Allocation',
+      currentValue: costs.marketingCost,
+      mutate: (i) => {
+        const cur = i.cacRate ?? i.marketingRate ?? 15;
+        return cur > 0
+          ? { next: { ...i, cacRate: cur * 1.01, marketingRate: cur * 1.01 }, label: '+1%' }
+          : { next: { ...i, cacRate: 1, marketingRate: 1 }, label: '+1%' };
+      },
+    },
   ];
 
+  // Keep selling price fixed during cost perturbation so impact on contribution is measured directly
+  const baseInputs: PricingInputs = { ...inputs, sellingPrice: effectivePrice };
   let totalImpact = 0;
-  const rawFactors = factors.map(factor => {
-    // What happens if we increase this cost by 1%?
-    const currentValue = costs[factor.key] as number;
-    if (currentValue <= 0) return { ...factor, impactOnProfit: 0, currentValue };
 
-    let nextInputs = { ...inputs };
-    if (factor.isRate && factor.rateKey) {
-      // Increase rate slightly
-      nextInputs[factor.rateKey] = (inputs[factor.rateKey] as number) * 1.01;
-    } else {
-      nextInputs[factor.key as keyof PricingInputs] = (inputs[factor.key as keyof PricingInputs] as number) * 1.01;
-    }
-
-    const nextCosts = computeCosts(nextInputs);
-    const nextProfit = computeProfit(nextInputs, nextCosts);
-    const impact = Math.abs(profit.netProfit - nextProfit.netProfit);
+  const rawFactors = drivers.map((driver) => {
+    const { next, label } = driver.mutate(baseInputs);
+    const nextCosts = computeCosts(next);
+    const nextProfit = computeProfit(next, nextCosts);
+    const impact = Math.abs(profit.realisedContribution - nextProfit.realisedContribution);
     totalImpact += impact;
-
     return {
-      ...factor,
-      currentValue,
-      impactOnProfit: impact
+      key: driver.key,
+      label: driver.label,
+      currentValue: driver.currentValue,
+      impactOnProfit: impact,
+      perturbationLabel: label,
     };
   });
 
   if (totalImpact === 0) return [];
 
   return rawFactors
-    .filter(f => f.impactOnProfit > 0)
-    .map(f => ({
-      key: f.key,
-      label: f.label,
-      currentValue: f.currentValue,
-      impactOnProfit: f.impactOnProfit,
+    .filter((f) => f.impactOnProfit > 0)
+    .map((f) => ({
+      ...f,
       impactPct: (f.impactOnProfit / totalImpact) * 100,
-      direction: 'negative' as const
+      direction: 'negative' as const,
     }))
     .sort((a, b) => b.impactPct - a.impactPct);
 }

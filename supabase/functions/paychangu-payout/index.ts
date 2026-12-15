@@ -97,7 +97,11 @@ serve(async (req) => {
     const payoutMethod = Deno.env.get('SMART_DELIVERIES_PAYOUT_METHOD') || 'mobile';
     const payoutAccount = Deno.env.get('SMART_DELIVERIES_PAYOUT_ACCOUNT');
     const preferredOperatorName = (Deno.env.get('SMART_DELIVERIES_PAYOUT_OPERATOR_NAME') || 'airtel').toLowerCase();
-    const amount = deliveryOrder.delivery_fee || 2500;
+    const rawFee = Number(deliveryOrder.delivery_fee);
+    if (!Number.isFinite(rawFee) || rawFee <= 0) {
+      throw new Error("Delivery order has no verified positive delivery_fee; refusing fallback payout.");
+    }
+    const amount = rawFee;
     const chargeId = `payout-${deliveryOrderId}-${Date.now()}`;
 
     // Guard: require payout account to be set

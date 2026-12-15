@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { useVendorProfile } from "./VendorDashboard";
 import PricingIntelligenceCard from "@/components/dashboard/pricing/PricingIntelligenceCard";
+import { computeRecommendedPrice } from "@/components/dashboard/pricing/engines/costEngine";
+import { DEFAULT_POLICY_V3 } from "@/components/dashboard/pricing/usePricingEngine";
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -58,10 +60,19 @@ export default function VendorProductsPage() {
         .eq("key", "operations_cost")
         .single();
       if (error && error.code !== 'PGRST116') throw error;
-      return data?.value || "5000";
+      return data?.value || "0";
     },
   });
-  const operationsCost = Number(operationsCostStr || "5000");
+  const operationsCost = Number(operationsCostStr || "0");
+
+  const { data: activePolicy } = useQuery({
+    queryKey: ["activePricingPolicy"],
+    queryFn: async () => {
+      const { data } = await supabase.from("pricing_policies").select("*").eq("is_active", true).maybeSingle();
+      return data || DEFAULT_POLICY_V3;
+    },
+    staleTime: 10 * 60 * 1000,
+  });
 
   // Fetch only this vendor's products
   const { data: products, isLoading } = useQuery({
@@ -624,7 +635,24 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
       const finalImages = [...existingUrls, ...uploadedUrls].slice(0, 5);
 
       const cost = parseFloat(form.vendor_cost.replace(/,/g, ''));
-      const calculatedPrice = Math.ceil((cost + operationsCost) / 0.80);
+      const pol: any = activePolicy || DEFAULT_POLICY_V3;
+      const calculatedPrice = computeRecommendedPrice({
+        vendorCost: cost,
+        operationsCost,
+        sellingPrice: 0,
+        gatewayRate: pol.gateway_rate ?? 3,
+        cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+        marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+        markupRate: pol.fsc_markup_rate ?? 15,
+        commissionRate: pol.commission_rate ?? 8,
+        platformRate: 0,
+        reserveRate: 0,
+        taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+        packagingCost: pol.packaging_cost ?? 1000,
+        deliveryCost: pol.delivery_cost ?? 0,
+        targetMarginPct: pol.target_margin ?? 15,
+        roundingIncrement: pol.rounding_increment ?? 1,
+      }).roundedPrice;
       
       let metadata = (product?.metadata as any) || {};
       if (!product) {
@@ -844,7 +872,24 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
                       }
                       const costNum = parseInt(rawValue, 10);
                       const formattedCost = costNum.toLocaleString("en-US");
-                      const suggestedNum = Math.ceil((costNum + operationsCost) / 0.80);
+                      const pol: any = activePolicy || DEFAULT_POLICY_V3;
+                      const suggestedNum = computeRecommendedPrice({
+                        vendorCost: costNum,
+                        operationsCost,
+                        sellingPrice: 0,
+                        gatewayRate: pol.gateway_rate ?? 3,
+                        cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                        marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                        markupRate: pol.fsc_markup_rate ?? 15,
+                        commissionRate: pol.commission_rate ?? 8,
+                        platformRate: 0,
+                        reserveRate: 0,
+                        taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+                        packagingCost: pol.packaging_cost ?? 1000,
+                        deliveryCost: pol.delivery_cost ?? 0,
+                        targetMarginPct: pol.target_margin ?? 15,
+                        roundingIncrement: pol.rounding_increment ?? 1,
+                      }).roundedPrice;
                       const formattedSuggested = suggestedNum.toLocaleString("en-US");
                       setForm(f => ({ ...f, vendor_cost: formattedCost, price: formattedSuggested }));
                     }} 

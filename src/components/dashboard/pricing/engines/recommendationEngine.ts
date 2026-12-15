@@ -1,67 +1,69 @@
-import { PricingInputs, MarginResult, ProfitResult, PricingRule, fmt } from './types';
+import { PricingInputs, MarginResult, ProfitResult, CostBreakdown, PricingRule, fmt } from './types';
 
+/**
+ * V3.0 Recommendation Rules Engine (Section 9):
+ * - Blocks negative-contribution pricing automatically (Priority 1)
+ * - Compares agent commission + loyalty concessions against available CAC (never arbitrary >70% vendor share)
+ * - Distinguishes low positive margin from actual losses and reports safe CAC-backed discount headroom
+ */
 export const PRICING_RULES: PricingRule[] = [
   {
-    id: 'below_break_even',
-    condition: (i, m) => i.sellingPrice < m.breakEvenPrice && i.sellingPrice > 0,
+    id: 'negative_contribution_blocked',
+    condition: (_i, _m, p) => p.isNegativeContribution,
     severity: 'critical',
     priority: 1,
-    title: () => 'Selling Below Break-Even',
-    message: (i, m) =>
-      `Selling price is MWK ${fmt(m.breakEvenPrice - i.sellingPrice)} below total cost. Increase to at least MWK ${fmt(m.breakEvenPrice + 1)} to avoid a loss on every sale.`
+    title: () => 'Negative Contribution — Blocked Automatically',
+    message: (i, m, p) =>
+      `Selling price MWK ${fmt(i.sellingPrice)} yields a contribution deficit of MWK ${fmt(Math.abs(p.realisedContribution))}. Minimum break-even price (including payment & VAT provisions) is MWK ${fmt(Math.ceil(m.breakEvenPrice))}.`
   },
   {
-    id: 'margin_below_target',
-    condition: (i, m) => m.netMarginPct < i.targetMarginPct && i.sellingPrice >= m.breakEvenPrice && i.sellingPrice > 0,
-    severity: 'warning',
+    id: 'cac_overcommitted',
+    condition: (_i, _m, _p, c) => !!c && c.cacExceeded,
+    severity: 'critical',
     priority: 2,
-    title: (i, m) => `Net Margin ${m.netMarginPct.toFixed(1)}% — Below ${i.targetMarginPct}% Target`,
-    message: (i) => {
-      // Calculate target price using a very simple approximation for text (full engine is better but this works for text)
-      const targetPrice = i.vendorCost + i.operationsCost > 0 
-        ? Math.ceil((i.vendorCost + i.operationsCost) / (1 - (i.targetMarginPct / 100))) 
-        : 0;
-      return targetPrice > 0 
-        ? `Increase selling price by MWK ${fmt(targetPrice - i.sellingPrice)} to MWK ${fmt(targetPrice)} to reach ${i.targetMarginPct}% gross margin.`
-        : `Increase selling price to reach target margin.`;
-    }
+    title: () => 'Commission & Loyalty Exceed Available CAC',
+    message: (_i, _m, _p, c) =>
+      `Committed agent commission (MWK ${fmt(c?.commissionAmount || 0)}) + requested loyalty benefit exceeds available CAC (MWK ${fmt(c?.marketingCost || 0)}). Policy prohibits auto top-up from FSC markup.`
   },
   {
-    id: 'low_roi',
-    condition: (_, m) => m.roi < 15 && m.roi > 0,
+    id: 'markup_below_target',
+    condition: (i, _m, p, c) => {
+      if (!c || p.isNegativeContribution || i.sellingPrice <= 0) return false;
+      return p.realisedContribution + 0.5 < c.targetMarkup;
+    },
     severity: 'warning',
     priority: 3,
-    title: (_, m) => `Low ROI: ${m.roi.toFixed(1)}%`,
-    message: (i, m, p) =>
-      `Return on total cost is below 15%. Reducing operational costs by MWK ${fmt(i.operationsCost * 0.1)} would improve ROI to approx ${((p.netProfit + i.operationsCost * 0.1) / (m.breakEvenPrice - i.operationsCost * 0.1) * 100).toFixed(1)}%.`
+    title: (_i, m) => `Contribution Below Target (${m.markupPct.toFixed(1)}% on Cost)`,
+    message: (i, _m, _p, c) =>
+      `Recommended V3.0 price is MWK ${fmt(c?.recommendedPrice || 0)} to preserve full MWK ${fmt(c?.targetMarkup || 0)} FSC markup plus CAC, packaging, payment & VAT provisions (current price: MWK ${fmt(i.sellingPrice)}).`
   },
   {
-    id: 'high_vendor_share',
-    condition: (_, m) => m.vendorShare > 70,
-    severity: 'warning',
-    priority: 4,
-    title: (_, m) => `Vendor Cost is ${m.vendorShare.toFixed(0)}% of Revenue`,
-    message: () => 'Vendor cost dominates revenue. Negotiate bulk pricing or increase selling price to improve the cost structure.'
-  },
-  {
-    id: 'commission_eroding_margin',
-    condition: (i) => i.sellingPrice > 0 && (i.vendorCost * i.commissionRate / 100 / i.sellingPrice) > 0.12,
+    id: 'commission_vs_cac_tight',
+    condition: (_i, _m, _p, c) => !!c && c.marketingCost > 0 && !c.cacExceeded && (c.commissionAmount / c.marketingCost) > 0.85,
     severity: 'info',
-    priority: 5,
-    title: (i) => `Agent Commission is ${((i.vendorCost * i.commissionRate / 100 / i.sellingPrice) * 100).toFixed(1)}% of Revenue`,
-    message: () => `Commission is above 12% of selling price. Review tier thresholds or adjust vendor cost basis.`
+    priority: 4,
+    title: (_i, _m, _p, c) => `Agent Commission Uses ${c && c.marketingCost > 0 ? ((c.commissionAmount / c.marketingCost) * 100).toFixed(0) : 0}% of CAC`,
+    message: (_i, _m, _p, c) =>
+      `Only MWK ${fmt(c?.remainingCacPool || 0)} remains in CAC after agent commission. Cap additional customer loyalty concessions within remaining CAC.`
   },
   {
-    id: 'healthy_margin',
-    condition: (i, m) => m.netMarginPct >= i.targetMarginPct && i.sellingPrice > 0,
+    id: 'healthy_contribution',
+    condition: (_i, _m, p, c) => !!c && !p.isNegativeContribution && p.realisedContribution + 0.5 >= c.targetMarkup,
     severity: 'success',
     priority: 10,
-    title: (_, m) => `Excellent — ${m.netMarginPct.toFixed(1)}% Net Margin`,
-    message: (_, m, p) =>
-      `FSC earns MWK ${fmt(p.netProfit)} per sale at ${m.netMarginPct.toFixed(1)}% net margin. You can offer up to ${m.maxSafeDiscountPct.toFixed(0)}% discount before break-even.`
+    title: (_i, m) => `Compliant — ${m.contributionMarginPct.toFixed(1)}% Contribution Margin`,
+    message: (_i, m, p, c) =>
+      `FSC realises MWK ${fmt(p.realisedContribution)} contribution (${m.markupPct.toFixed(1)}% on cost; MWK ${fmt(c?.remainingCacPool || 0)} unspent CAC). Max CAC-safe discount: ${m.maxCacDiscountPct.toFixed(1)}% (break-even: ${m.maxSafeDiscountPct.toFixed(1)}%).`
   }
 ];
 
-export function evaluateRules(inputs: PricingInputs, margins: MarginResult, profit: ProfitResult): PricingRule[] {
-  return PRICING_RULES.filter(rule => rule.condition(inputs, margins, profit)).sort((a, b) => a.priority - b.priority);
+export function evaluateRules(
+  inputs: PricingInputs,
+  margins: MarginResult,
+  profit: ProfitResult,
+  costs?: CostBreakdown
+): PricingRule[] {
+  return PRICING_RULES
+    .filter((rule) => rule.condition(inputs, margins, profit, costs))
+    .sort((a, b) => a.priority - b.priority);
 }

@@ -46,14 +46,13 @@ const ProfitDashboard = () => {
     if (!portfolio) return [];
     const { costs } = portfolio;
     return [
-      { name: "Vendor Cost", value: costs.vendorCost },
-      { name: "CAC Pool", value: costs.cacPool },
-      { name: "Packaging", value: costs.packaging },
-      { name: "Logistics", value: costs.logistics },
-      { name: "Gateway", value: costs.gateway },
-      { name: "Platform", value: costs.platform },
-      { name: "Tax", value: costs.tax },
-      { name: "FSC Markup", value: Math.max(0, costs.fscMarkup) }
+      { name: "Acquisition Cost", value: costs.vendorCost },
+      { name: "CAC Pool (15%)", value: costs.cacPool },
+      { name: "Packaging Fund", value: costs.packaging },
+      { name: "FSC Delivery", value: costs.logistics },
+      { name: "Payment Fund (3%)", value: costs.gateway },
+      { name: portfolio.vatCompliance?.vatRegistered ? "Output VAT" : "VAT-Ready Ord. Rev", value: costs.vatEquivalentTotal },
+      { name: "FSC Contribution", value: Math.max(0, costs.fscMarkup) }
     ].filter(d => d.value > 0);
   }, [portfolio]);
 
@@ -61,11 +60,10 @@ const ProfitDashboard = () => {
     if (!portfolio?.costs?.distribution) return [];
     const d = portfolio.costs.distribution;
     return [
-      { name: "Operations (33%)", value: d.operations },
-      { name: "Owner Drawings (20%)", value: d.ownerDrawings },
-      { name: "Infrastructure (20%)", value: d.infrastructure },
-      { name: "Reinvestment (15%)", value: d.reinvestment },
-      { name: "Reserve (12%)", value: d.reserve }
+      { name: "Ordinary Obligations (80%)", value: d.ordinaryOperations },
+      { name: "Emergency Reserve (12%)", value: d.emergencyReserve },
+      { name: "Working Capital Prot. (5%)", value: d.workingCapitalProtection },
+      { name: "Debt Protection (3%)", value: d.debtProtection },
     ];
   }, [portfolio]);
 
@@ -117,14 +115,14 @@ const ProfitDashboard = () => {
     return <div className="space-y-6 pb-20 p-6"><Skeleton className="w-full h-[300px] rounded-3xl" /><Skeleton className="w-full h-[500px] rounded-3xl" /></div>;
   }
 
-  const { kpis, products, vendors, treasury, breakEven } = portfolio!;
+  const { kpis, products, vendors, treasury, breakEven, vatCompliance, customerIntelligence, distribution } = portfolio!;
 
   return (
     <div className="space-y-6 pb-20">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-heading text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-foreground to-foreground/70 tracking-tight">Profit Intelligence</h2>
-          <p className="text-muted-foreground text-sm font-body">Engineered margins & business performance (V9.0)</p>
+          <p className="text-muted-foreground text-sm font-body">Unified Financial Policy V3.0 — Contribution, Liquidity &amp; VAT Readiness</p>
         </div>
         <div className="flex items-center gap-2">
           <Select value={timeRange} onValueChange={setTimeRange}>
@@ -154,19 +152,19 @@ const ProfitDashboard = () => {
         </motion.div>
 
         <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="relative overflow-hidden p-6 rounded-3xl border border-gold/20 bg-gold/5 shadow-sm">
-          <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest mb-1">Net FSC Markup</p>
+          <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest mb-1">FSC Contribution</p>
           <p className="text-2xl font-heading font-black text-gold">MWK {kpis.fscMarkup.toLocaleString(undefined, {maximumFractionDigits:0})}</p>
           <div className="flex items-center gap-2 mt-3">
             <span className="text-[10px] font-bold text-gold uppercase tracking-tighter">
-              {kpis.netMargin.toFixed(1)}% Markup Margin
+              {kpis.netMargin.toFixed(1)}% Contribution Margin
             </span>
           </div>
         </motion.div>
 
         <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }} className="relative overflow-hidden p-6 rounded-3xl border border-emerald-500/20 bg-emerald-500/5 shadow-sm">
-          <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest mb-1">Portfolio ROI</p>
+          <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest mb-1">Contribution Ratio</p>
           <p className="text-2xl font-heading font-black text-emerald-600">{kpis.roi.toFixed(1)}%</p>
-          <p className="text-[10px] text-muted-foreground mt-3 font-medium uppercase tracking-tight">Return on Cost</p>
+          <p className="text-[10px] text-muted-foreground mt-3 font-medium uppercase tracking-tight">Contribution / Acquisition Cost</p>
         </motion.div>
       </div>
 
@@ -197,9 +195,10 @@ const ProfitDashboard = () => {
            </div>
         </div>
 
-        {/* FSC Markup Distribution (Doc 3 Split) */}
+        {/* FSC Contribution Distribution (V3.0 Primary 80/20 Split) */}
         <div className="p-6 rounded-3xl border border-gold/30 bg-gold/5 shadow-sm flex flex-col lg:col-span-1">
-           <h3 className="font-heading font-bold text-lg text-gold mb-4">Markup Distribution</h3>
+           <h3 className="font-heading font-bold text-lg text-gold mb-1">Contribution Split (V3.0)</h3>
+           <p className="text-[10px] text-muted-foreground mb-3">Stage 1: 80% Ordinary / 20% Protected Liquidity (12/5/3)</p>
            <div className="h-[200px]">
              <ResponsiveContainer width="100%" height="100%">
                <PieChart>
@@ -342,26 +341,46 @@ const ProfitDashboard = () => {
            </div>
         </div>
 
-        {/* Break-Even Intelligence */}
+        {/* Break-Even & VAT Readiness Intelligence */}
         <div className="p-6 rounded-3xl border border-border bg-card shadow-sm flex flex-col gap-4">
            <div className="flex items-center justify-between">
-              <h3 className="font-heading font-bold text-lg text-foreground">Break-Even Intelligence</h3>
-              <Badge variant="outline" className="text-amber-500 border-amber-500/20">Daily Target</Badge>
+              <h3 className="font-heading font-bold text-lg text-foreground">Velocity &amp; VAT Readiness</h3>
+              <Badge variant="outline" className="text-amber-500 border-amber-500/20">
+                {vatCompliance?.vatRegistered ? "VAT Registered" : `VAT Headroom: MWK ${Math.round(vatCompliance?.remainingHeadroom || 0).toLocaleString()}`}
+              </Badge>
            </div>
            <div className="grid grid-cols-2 gap-4">
               <div className="bg-muted/30 p-4 rounded-2xl">
                  <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">Required Items / Month</p>
-                 <p className="text-2xl font-black font-heading text-foreground">{breakEven?.requiredMonthlyItems.toLocaleString()}</p>
+                 <p className="text-2xl font-black font-heading text-foreground">
+                   {breakEven?.hasTarget ? breakEven.requiredMonthlyItems.toLocaleString() : "Set Budget"}
+                 </p>
               </div>
               <div className="bg-muted/30 p-4 rounded-2xl">
                  <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">Required Items / Day</p>
-                 <p className="text-2xl font-black font-heading text-foreground">{breakEven?.requiredDailyItems.toLocaleString()}</p>
+                 <p className="text-2xl font-black font-heading text-foreground">
+                   {breakEven?.hasTarget ? breakEven.requiredDailyItems.toLocaleString() : "—"}
+                 </p>
+              </div>
+           </div>
+           <div className="grid grid-cols-2 gap-4 text-xs">
+              <div className="bg-muted/20 p-3 rounded-xl">
+                <p className="text-[10px] uppercase font-bold text-muted-foreground">VAT-Ready Ord. Revenue</p>
+                <p className="font-bold text-foreground mt-0.5">MWK {Math.round(vatCompliance?.additionalOrdinaryRevenue || 0).toLocaleString()}</p>
+              </div>
+              <div className="bg-muted/20 p-3 rounded-xl">
+                <p className="text-[10px] uppercase font-bold text-muted-foreground">Repeat Purchase / AOV</p>
+                <p className="font-bold text-foreground mt-0.5">{(customerIntelligence?.repeatPurchaseRatePct || 0).toFixed(1)}% • MWK {Math.round(customerIntelligence?.averageOrderValue || 0).toLocaleString()}</p>
               </div>
            </div>
            <div className="bg-primary/5 border border-primary/20 p-4 rounded-2xl flex items-center justify-between mt-auto">
               <div>
-                <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">Markup Target Achievement</p>
-                <p className="text-lg font-black font-heading text-primary">{breakEven?.achievementRate.toFixed(1)}%</p>
+                <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">
+                  {breakEven?.hasTarget ? `Target Achievement (MWK ${Math.round(breakEven.monthlyTarget).toLocaleString()})` : "Stage 2 Eligible Surplus"}
+                </p>
+                <p className="text-lg font-black font-heading text-primary">
+                  {breakEven?.hasTarget ? `${breakEven.achievementRate.toFixed(1)}%` : `MWK ${Math.round(distribution?.eligibleSurplus || 0).toLocaleString()}`}
+                </p>
               </div>
               <Sparkles className="w-6 h-6 text-primary opacity-50" />
            </div>

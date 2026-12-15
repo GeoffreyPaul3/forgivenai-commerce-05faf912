@@ -21,6 +21,8 @@ import { Search, Plus, Sparkles, Pencil, Trash2, ExternalLink, Loader2, Image as
 import type { Tables } from "@/integrations/supabase/types";
 import { motion } from "framer-motion";
 import PricingIntelligenceCard from "@/components/dashboard/pricing/PricingIntelligenceCard";
+import { computeRecommendedPrice } from "@/components/dashboard/pricing/engines/costEngine";
+import { DEFAULT_POLICY_V3 } from "@/components/dashboard/pricing/usePricingEngine";
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -75,10 +77,19 @@ const ProductsPage = () => {
         .eq("key", "operations_cost")
         .single();
       if (error && error.code !== 'PGRST116') throw error;
-      return data?.value || "5000";
+      return data?.value || "0";
     },
   });
-  const operationsCost = Number(operationsCostStr || "5000");
+  const operationsCost = Number(operationsCostStr || "0");
+
+  const { data: activePolicy } = useQuery({
+    queryKey: ["activePricingPolicy"],
+    queryFn: async () => {
+      const { data } = await supabase.from("pricing_policies").select("*").eq("is_active", true).maybeSingle();
+      return data || DEFAULT_POLICY_V3;
+    },
+    staleTime: 10 * 60 * 1000,
+  });
 
   const { data: vendorId } = useQuery({
     queryKey: ["user-vendor-id", profile?.id],
@@ -1001,7 +1012,27 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                       onChange={e => {
                         const rawCost = e.target.value.replace(/,/g, "");
                         if (!/^\d*\.?\d*$/.test(rawCost)) return;
-                        const suggested = rawCost && !isNaN(parseFloat(rawCost)) ? Math.ceil((parseFloat(rawCost) + operationsCost) / 0.80) : "";
+                        const parsed = parseFloat(rawCost);
+                        const pol: any = activePolicy || DEFAULT_POLICY_V3;
+                        const suggested = rawCost && !isNaN(parsed) && parsed > 0
+                          ? computeRecommendedPrice({
+                              vendorCost: parsed,
+                              operationsCost,
+                              sellingPrice: 0,
+                              gatewayRate: pol.gateway_rate ?? 3,
+                              cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                              marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                              markupRate: pol.fsc_markup_rate ?? 15,
+                              commissionRate: pol.commission_rate ?? 8,
+                              platformRate: 0,
+                              reserveRate: 0,
+                              taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+                              packagingCost: pol.packaging_cost ?? 1000,
+                              deliveryCost: pol.delivery_cost ?? 0,
+                              targetMarginPct: pol.target_margin ?? 15,
+                              roundingIncrement: pol.rounding_increment ?? 1,
+                            }).roundedPrice
+                          : "";
                         setForm(f => ({ ...f, vendor_cost: rawCost, price: suggested.toString() }));
                       }} 
                       className="h-12 rounded-xl bg-background border-border/50 font-mono font-bold" 
@@ -1028,6 +1059,7 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                 <PricingIntelligenceCard
                   vendorCost={form.vendor_cost ? parseFloat(form.vendor_cost) : 0}
                   operationsCost={operationsCost}
+                  sellingPrice={form.price ? parseFloat(form.price) : undefined}
                 />
               </div>
             </div>
