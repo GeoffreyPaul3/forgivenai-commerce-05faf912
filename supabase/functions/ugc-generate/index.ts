@@ -2382,6 +2382,7 @@ async function ensureMinImageResolution(
   minH = 240
 ): Promise<string> {
   try {
+    if (!imageUrl || imageUrl.startsWith("data:")) return imageUrl;
     const resp = await fetch(imageUrl, { headers: { Range: "bytes=0-65535" } });
     if (!resp.ok && resp.status !== 206) return imageUrl;
     const buf = new Uint8Array(await resp.arrayBuffer());
@@ -2410,6 +2411,44 @@ async function ensureMinImageResolution(
     console.warn("[ensureMinImageResolution] Skipped (non-fatal):", e);
     return imageUrl;
   }
+}
+
+function extractDashScopeImageUrl(data: any): string | null {
+  const choices = data?.output?.choices?.[0]?.message?.content;
+  if (Array.isArray(choices)) {
+    for (const item of choices) {
+      if (item?.image) return item.image;
+    }
+  }
+  const resultsUrl = data?.output?.results?.[0]?.url;
+  if (resultsUrl) return resultsUrl;
+  return null;
+}
+
+async function pollDashScopeImageTask(taskId: string, apiKey: string, model: string): Promise<string | null> {
+  const headers = { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" };
+  let attempts = 0;
+  while (attempts < 30) {
+    attempts++;
+    await new Promise(r => setTimeout(r, 3000));
+    const pollRes = await fetch(`https://dashscope-intl.aliyuncs.com/api/v1/tasks/${taskId}`, { headers });
+    if (!pollRes.ok) continue;
+    const pollData = await pollRes.json();
+    const status = pollData.output?.task_status;
+    if (status === "SUCCEEDED") {
+      const url = extractDashScopeImageUrl(pollData);
+      if (url) {
+        console.log(`[callImageAI] Async ${model} SUCCEEDED`);
+        return url;
+      }
+      return null;
+    }
+    if (status === "FAILED" || status === "CANCELED") {
+      console.error(`[callImageAI] Async ${model} FAILED:`, JSON.stringify(pollData).slice(0, 400));
+      return null;
+    }
+  }
+  return null;
 }
 
 async function callImageAI(
@@ -2441,40 +2480,40 @@ async function callImageAI(
 
   const MULTIMODAL_URL = "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
   const headers = { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" };
-
-  // --- Strategy 1: Multi-image reference generation ---
   const hasAnyRefImage = !!(studioRef?.url || influencerRef?.url || productRef?.url);
-  const refImageModels = ["wan2.7-image-pro", "qwen-image-2.0-pro", "qwen-image-2.0"];
+  const failureReasons: string[] = [];
 
-  if (hasAnyRefImage) {
-  for (const model of refImageModels) {
+  // --- Strategy 1: Multimodal generation (supports BOTH multi-image reference & pure text-to-image) ---
+  const multimodalSpecs: Array<{ model: string; size?: string }> = hasAnyRefImage
+    ? [
+        { model: "wan2.7-image-pro", size: "1024*1536" },
+        { model: "wan2.7-image", size: "1024*1536" },
+        { model: "qwen-image-2.0-pro", size: "1024*1536" },
+        { model: "qwen-image-2.0", size: "1024*1536" },
+      ]
+    : [
+        { model: "wan2.7-image-pro", size: "2K" },
+        { model: "wan2.7-image", size: "2K" },
+        { model: "qwen-image-2.0-pro", size: "1024*1536" },
+        { model: "qwen-image-2.0", size: "1024*1536" },
+        { model: "wan2.6-t2i", size: "1088*1632" },
+        { model: "qwen-image-max", size: "1104*1472" },
+        { model: "qwen-image-plus", size: "1104*1472" },
+        { model: "qwen-image", size: "1104*1472" },
+      ];
+
+  for (const spec of multimodalSpecs) {
     try {
       const content: any[] = [];
-
-      // Reference image ORDER (critical for multimodal VTON):
-      // [0] Studio Master — establishes background architecture
-      // [1] Person/Model  — the human to dress (Image 1 in prompt)
-      // [2] Product       — the exact garment to transfer (Image 2 in prompt)
-      if (studioRef?.url) {
-        content.push({ image: studioRef.url });
-      }
-
-      // ALWAYS include both person AND product so the AI can perform try-on
-      if (influencerRef) {
-        content.push({ image: influencerRef.url }); // Image 1: person
-      }
-      if (productRef) {
-        content.push({ image: productRef.url }); // Image 2: product garment
-      } else if (!influencerRef) {
-        // product-only scenario (no person ref)
-      }
-
+      if (studioRef?.url) content.push({ image: studioRef.url });
+      if (influencerRef?.url) content.push({ image: influencerRef.url });
+      if (productRef?.url) content.push({ image: productRef.url });
       content.push({ text: prompt });
 
-      console.log(`[callImageAI] Trying ${model} with ${content.length - 1} reference image(s)...`);
+      console.log(`[callImageAI] Trying ${spec.model} with ${content.length - 1} reference image(s)...`);
 
       const body = {
-        model,
+        model: spec.model,
         input: {
           messages: [{
             role: "user",
@@ -2483,7 +2522,7 @@ async function callImageAI(
         },
         parameters: {
           n: 1,
-          size: "1024*1536"
+          ...(spec.size ? { size: spec.size } : {}),
         }
       };
 
@@ -2495,26 +2534,34 @@ async function callImageAI(
 
       if (!res.ok) {
         const t = await res.text();
-        console.warn(`[callImageAI] ${model} failed (${res.status}): ${t}`);
+        const reason = `${spec.model} (${res.status}): ${t.slice(0, 220)}`;
+        failureReasons.push(reason);
+        console.error(`[callImageAI] ${reason}`);
         continue;
       }
 
       const data = await res.json();
-      const choice = data.output?.choices?.[0]?.message?.content;
-      if (Array.isArray(choice)) {
-        for (const item of choice) {
-          if (item.image) return item.image;
-        }
+      const syncUrl = extractDashScopeImageUrl(data);
+      if (syncUrl) {
+        console.log(`[callImageAI] ${spec.model} SUCCEEDED`);
+        return syncUrl;
+      }
+      if (data?.output?.task_id) {
+        const asyncUrl = await pollDashScopeImageTask(data.output.task_id, apiKey, spec.model);
+        if (asyncUrl) return asyncUrl;
+        failureReasons.push(`${spec.model}: async task did not yield an image`);
+      } else {
+        failureReasons.push(`${spec.model}: empty output`);
       }
     } catch (e: any) {
-      console.warn(`[callImageAI] ${model} error:`, e.message || e);
+      const reason = `${spec.model} threw: ${e?.message || e}`;
+      failureReasons.push(reason);
+      console.error(`[callImageAI] ${reason}`);
     }
   }
-  }
 
-// --- Strategy 2: Image editing models ---
-  // qwen-image-edit-max takes a base image and instruction; perfect for "dress this person in this garment"
-  const editModels = ["qwen-image-edit-max", "qwen-image-edit-plus-2025-12-15"];
+  // --- Strategy 2: Image editing models ---
+  const editModels = ["qwen-image-edit-max", "qwen-image-edit-plus", "qwen-image-edit-plus-2025-12-15", "qwen-image-edit"];
   const baseImageUrl = influencerRef?.url || productRef?.url;
 
   if (baseImageUrl) {
@@ -2536,7 +2583,7 @@ async function callImageAI(
               content
             }]
           },
-          parameters: { n: 1, size: "1024*1536" }
+          parameters: model === "qwen-image-edit" ? { n: 1 } : { n: 1, size: "1024*1536" }
         };
 
         const res = await fetch(MULTIMODAL_URL, {
@@ -2547,45 +2594,69 @@ async function callImageAI(
 
         if (!res.ok) {
           const t = await res.text();
-          console.warn(`[callImageAI] Edit model ${model} failed (${res.status}): ${t}`);
+          const reason = `${model} (${res.status}): ${t.slice(0, 220)}`;
+          failureReasons.push(reason);
+          console.error(`[callImageAI] Edit ${reason}`);
           continue;
         }
 
         const data = await res.json();
         const taskId = data.output?.task_id;
         if (taskId) {
-          let attempts = 0;
-          while (attempts < 30) {
-            attempts++;
-            await new Promise(r => setTimeout(r, 4000));
-            const pollRes = await fetch(`https://dashscope-intl.aliyuncs.com/api/v1/tasks/${taskId}`, { headers });
-            if (!pollRes.ok) continue;
-            const pollData = await pollRes.json();
-            const status = pollData.output?.task_status;
-            if (status === "SUCCEEDED") {
-              const url = pollData.output?.results?.[0]?.url
-                || pollData.output?.choices?.[0]?.message?.content?.find((c: any) => c.image)?.image;
-              if (url) { console.log(`[callImageAI] Edit model ${model} SUCCEEDED`); return url; }
-            }
-            if (status === "FAILED") {
-              console.warn(`[callImageAI] Edit model ${model} FAILED:`, JSON.stringify(pollData));
-              break;
-            }
-          }
+          const asyncUrl = await pollDashScopeImageTask(taskId, apiKey, model);
+          if (asyncUrl) return asyncUrl;
+          failureReasons.push(`${model}: async task failed`);
           continue;
         }
 
-        const imageUrl = data.output?.choices?.[0]?.message?.content?.find((c: any) => c.image)?.image
-          || data.output?.results?.[0]?.url;
+        const imageUrl = extractDashScopeImageUrl(data);
         if (imageUrl) { console.log(`[callImageAI] Edit model ${model} SUCCEEDED (sync)`); return imageUrl; }
-      } catch (e) {
-        console.warn(`[callImageAI] Edit model ${model} threw:`, e);
+        failureReasons.push(`${model}: empty output`);
+      } catch (e: any) {
+        const reason = `${model} threw: ${e?.message || e}`;
+        failureReasons.push(reason);
+        console.error(`[callImageAI] Edit ${reason}`);
       }
     }
   }
 
-  // --- Strategy 3: Text-to-image fallback ---
-  const t2iModels = ["wanx2.1-t2i-turbo", "wanx-v1"];
+  // --- Strategy 3: Pure Text-to-image fallback (Modern Multimodal T2I if refs failed, then Legacy Wanx T2I) ---
+  if (hasAnyRefImage) {
+    const pureT2ISpecs = [
+      { model: "qwen-image-2.0", size: "1024*1536" },
+      { model: "wan2.6-t2i", size: "1088*1632" },
+      { model: "qwen-image-plus", size: "1104*1472" },
+    ];
+    for (const spec of pureT2ISpecs) {
+      try {
+        console.log(`[callImageAI] Multimodal T2I fallback: ${spec.model}...`);
+        const res = await fetch(MULTIMODAL_URL, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: spec.model,
+            input: { messages: [{ role: "user", content: [{ text: prompt }] }] },
+            parameters: { n: 1, size: spec.size },
+          }),
+        });
+        if (!res.ok) {
+          const t = await res.text();
+          const reason = `${spec.model} T2I (${res.status}): ${t.slice(0, 220)}`;
+          failureReasons.push(reason);
+          console.error(`[callImageAI] ${reason}`);
+          continue;
+        }
+        const data = await res.json();
+        const url = extractDashScopeImageUrl(data) || (data?.output?.task_id ? await pollDashScopeImageTask(data.output.task_id, apiKey, spec.model) : null);
+        if (url) { console.log(`[callImageAI] Multimodal T2I ${spec.model} SUCCEEDED`); return url; }
+      } catch (e: any) {
+        failureReasons.push(`${spec.model} T2I threw: ${e?.message || e}`);
+      }
+    }
+  }
+
+  const t2iModels = ["wan2.5-t2i-preview", "wan2.2-t2i-plus", "wanx2.1-t2i-plus", "wanx2.1-t2i-turbo", "wanx-v1"];
+  const shortPrompt = prompt.replace(/\s+/g, " ").trim().slice(0, 750);
   for (const model of t2iModels) {
     try {
       console.log(`[callImageAI] T2I fallback: ${model}...`);
@@ -2594,38 +2665,36 @@ async function callImageAI(
         headers: { ...aiHeaders(apiKey), "X-DashScope-Async": "enable" },
         body: JSON.stringify({
           model,
-          input: { prompt },
+          input: { prompt: shortPrompt },
           parameters: { size: "720*1280", n: 1, watermark: false }
         }),
       });
       if (!res.ok) {
-        console.warn(`[callImageAI] T2I ${model} failed (${res.status})`);
+        const t = await res.text().catch(() => "");
+        const reason = `${model} (${res.status}): ${t.slice(0, 220)}`;
+        failureReasons.push(reason);
+        console.error(`[callImageAI] T2I ${reason}`);
         continue;
       }
       const taskData = await res.json();
       const taskId = taskData.output?.task_id;
-      if (!taskId) continue;
-      let attempts = 0;
-      while (attempts < 30) {
-        attempts++;
-        await new Promise(r => setTimeout(r, 3000));
-        const pollRes = await fetch(`https://dashscope-intl.aliyuncs.com/api/v1/tasks/${taskId}`, { headers: aiHeaders(apiKey) });
-        if (!pollRes.ok) continue;
-        const pollData = await pollRes.json();
-        const status = pollData.output?.task_status;
-        if (status === "SUCCEEDED") {
-          const url = pollData.output?.results?.[0]?.url;
-          if (url) { console.log(`[callImageAI] T2I ${model} SUCCEEDED`); return url; }
-        }
-        if (status === "FAILED") { console.warn(`[callImageAI] T2I ${model} FAILED:`, JSON.stringify(pollData)); break; }
+      if (!taskId) {
+        failureReasons.push(`${model}: missing task_id`);
+        continue;
       }
-    } catch (e) {
-      console.warn(`[callImageAI] T2I ${model} threw:`, e);
+      const asyncUrl = await pollDashScopeImageTask(taskId, apiKey, model);
+      if (asyncUrl) return asyncUrl;
+      failureReasons.push(`${model}: async task failed`);
+    } catch (e: any) {
+      const reason = `${model} threw: ${e?.message || e}`;
+      failureReasons.push(reason);
+      console.error(`[callImageAI] T2I ${reason}`);
     }
   }
 
-  console.error("[callImageAI] All strategies exhausted");
-  throw { status: 500, message: "Image generation failed — all DashScope models exhausted" };
+  const summary = failureReasons.slice(-3).join(" | ") || "No models returned a valid image URL";
+  console.error(`[callImageAI] All strategies exhausted. Errors: ${summary}`);
+  throw { status: 500, message: `Image generation failed — all DashScope models exhausted (${summary})` };
 }
 
 
@@ -2635,7 +2704,7 @@ async function persistMedia(supabaseClient: any, mediaUrl: string, folder: strin
     
     if (mediaUrl.startsWith("data:")) {
       console.log(`Persisting base64 media to ${folder}...`);
-      const match = mediaUrl.match(/^data:([^;]+);base64,(.+)$/);
+      const match = mediaUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
       if (match) {
         const contentType = match[1];
         const base64Data = match[2];
@@ -3216,7 +3285,7 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json();
     const { action } = body;
-    const QWEN_API_KEY = Deno.env.get("QWEN_API_KEY") || "";
+    const QWEN_API_KEY = Deno.env.get("QWEN_API_KEY") || Deno.env.get("DASHSCOPE_API_KEY") || "";
     const HF_TOKEN = Deno.env.get("HF_TOKEN") || "";
     const PHOTTA_API_KEY = Deno.env.get("PHOTTA_API_KEY") || "";
     const FAL_KEY = Deno.env.get("FAL_KEY") || "";

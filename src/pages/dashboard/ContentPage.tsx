@@ -104,6 +104,18 @@ function normalizeStyleOption(value?: string): string {
   return value.trim();
 }
 
+async function extractEdgeFunctionError(error: any, data?: any): Promise<Error> {
+  if (data?.error) return new Error(data.error);
+  const ctx = error?.context;
+  if (ctx && typeof ctx.json === "function") {
+    try {
+      const payload = await ctx.json();
+      if (payload?.error) return new Error(payload.error);
+    } catch {}
+  }
+  return error instanceof Error ? error : new Error(error?.message || "Edge function request failed");
+}
+
 /* ═══════════════════════════════════════════════════════════
    SHARED HOOK: Fetch ALL Products including vendor drafts
    ═══════════════════════════════════════════════════════════ */
@@ -951,8 +963,7 @@ function UGCStudio() {
       }
 
       const { data, error } = await supabase.functions.invoke("ugc-generate", { body });
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
+      if (error || data?.error) throw await extractEdgeFunctionError(error, data);
       if (data?.imageUrl) {
         setAvatarUrl(data.imageUrl);
         // Don't clear upload - keep it as reference
@@ -1074,8 +1085,7 @@ function UGCStudio() {
 
         // Phase 1: Submit job
         const { data: submitData, error: submitError } = await supabase.functions.invoke("ugc-generate", { body });
-        if (submitError) throw submitError;
-        if (submitData?.error) throw new Error(submitData.error);
+        if (submitError || submitData?.error) throw await extractEdgeFunctionError(submitError, submitData);
 
         if (submitData?.masterFrameUrl && idx === 0) setAvatarUrl(submitData.masterFrameUrl);
         if (submitData?.fidelityScore !== undefined && idx === 0) setVideoFidelityScore(submitData.fidelityScore);
@@ -2185,8 +2195,7 @@ function InfluencerManager() {
         });
 
 
-        if (error) throw error;
-        if (data?.error) throw new Error(data.error);
+        if (error || data?.error) throw await extractEdgeFunctionError(error, data);
 
         lastData = data;
 
@@ -2267,8 +2276,7 @@ function InfluencerManager() {
         }
       });
 
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
+      if (error || data?.error) throw await extractEdgeFunctionError(error, data);
 
       const { error: updError } = await supabase.from("content").update({
         media_url: data.imageUrl,
@@ -2367,8 +2375,7 @@ function InfluencerManager() {
           useExactPhoto: false
         }
       });
-      if (imgError) throw imgError;
-      if (imgData?.error) throw new Error(imgData.error);
+      if (imgError || imgData?.error) throw await extractEdgeFunctionError(imgError, imgData);
 
       // 2. Save identity (body_type, style_profile, pose_style, complexion, hair, makeup live in metadata JSONB)
       const { error: insError } = await supabase.from("influencers").insert({
