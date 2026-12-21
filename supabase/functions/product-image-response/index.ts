@@ -15,7 +15,8 @@ serve(async (req) => {
   const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
   const TWILIO_ACCOUNT_SID = Deno.env.get("TWILIO_ACCOUNT_SID")!;
   const TWILIO_AUTH_TOKEN = Deno.env.get("TWILIO_AUTH_TOKEN")!;
-  const TWILIO_WHATSAPP_NUMBER = Deno.env.get("TWILIO_WHATSAPP_NUMBER")!;
+  const MESSAGING_SERVICE_SID = Deno.env.get("MESSAGING_SERVICE_SID") || "";
+  const TWILIO_WHATSAPP_NUMBER = Deno.env.get("TWILIO_WHATSAPP_NUMBER") || "";
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
@@ -57,7 +58,7 @@ serve(async (req) => {
     // --- 2. Fetch available products with images ---
     const { data: products, error: productsError } = await supabase
       .from("products")
-      .select("id, name, price, description, images")
+      .select("id, name, category, price, currency, description, images")
       .eq("status", "active");
 
     if (productsError) throw productsError;
@@ -65,12 +66,57 @@ serve(async (req) => {
       return new Response("No products found", { status: 200 });
     }
 
+    const normalizeText = (value: string) =>
+      value.toLowerCase().replace(/[""'']/g, "").replace(/\s+/g, " ").trim();
+
+    const findMatchingProduct = (rawName: string) => {
+      const stripCategory = rawName.replace(/\s*\([^)]*\)\s*$/, "").trim();
+      const candidates = [normalizeText(rawName), normalizeText(stripCategory)].filter(Boolean);
+
+      for (const target of candidates) {
+        const exact = products.find((p: any) => normalizeText(p.name || "") === target);
+        if (exact) return exact;
+      }
+
+      let bestMatch: any = null;
+      let bestLen = 0;
+      for (const target of candidates) {
+        for (const p of products) {
+          const pNorm = normalizeText(p.name || "");
+          if (pNorm && (pNorm.includes(target) || target.includes(pNorm)) && pNorm.length > bestLen) {
+            bestLen = pNorm.length;
+            bestMatch = p;
+          }
+        }
+      }
+      if (bestMatch) return bestMatch;
+
+      const tokens = (candidates[1] || candidates[0] || "").split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+      if (tokens.length === 0) return null;
+
+      let bestScore = 0;
+      let scored: any = null;
+      for (const p of products) {
+        const nameNorm = normalizeText(p.name || "");
+        const haystack = `${nameNorm} ${normalizeText(p.category || "")} ${normalizeText(p.description || "")}`;
+        const hits = tokens.filter((t) => haystack.includes(t)).length;
+        const nameHits = tokens.filter((t) => nameNorm.includes(t)).length;
+        const ratio = hits / tokens.length;
+        const score = hits * 2 + nameHits * 3 + ratio;
+        if (hits >= Math.min(2, tokens.length) && ratio >= 0.5 && score > bestScore) {
+          bestScore = score;
+          scored = p;
+        }
+      }
+      return scored;
+    };
+
     // --- 3. Detect requested images using {{Product Name}} tags ---
     const imageTagRegex = /\{\{([^}]+)\}\}/g;
     const requestedNames: string[] = [];
     let match;
     while ((match = imageTagRegex.exec(message)) !== null) {
-      requestedNames.push(match[1].trim().toLowerCase());
+      requestedNames.push(match[1].trim());
     }
 
     if (requestedNames.length === 0) {
@@ -80,7 +126,7 @@ serve(async (req) => {
 
     const detectedProducts: any[] = [];
     for (const name of requestedNames) {
-      const product = products.find(p => p.name.toLowerCase() === name);
+      const product = findMatchingProduct(name);
       if (product) {
         if (!detectedProducts.some(p => p.id === product.id)) {
           detectedProducts.push(product);
@@ -98,12 +144,19 @@ serve(async (req) => {
 
     console.log(`Detected ${detectedProducts.length} products: ${detectedProducts.map(p => p.name).join(", ")}`);
 
+    if (!MESSAGING_SERVICE_SID && !TWILIO_WHATSAPP_NUMBER) {
+      throw new Error("Twilio sender missing: set MESSAGING_SERVICE_SID or TWILIO_WHATSAPP_NUMBER.");
+    }
+
     // --- 4. Send WhatsApp Media Messages via Twilio ---
     for (const product of detectedProducts) {
-      const imageUrl = product.images?.[0];
+      const rawUrl = Array.isArray(product.images)
+        ? product.images.find((u: unknown) => typeof u === "string" && /^https?:\/\/\S+/i.test(u.trim()))
+        : null;
+      const imageUrl = typeof rawUrl === "string" ? rawUrl.trim().replace(/ /g, "%20") : null;
       
-      if (!imageUrl || !imageUrl.startsWith('http')) {
-        console.warn(`Skipping image for ${product.name}: Invalid or missing URL ("${imageUrl || 'empty'}")`);
+      if (!imageUrl) {
+        console.warn(`Skipping image for ${product.name}: Invalid or missing URL`);
         continue;
       }
 
@@ -111,9 +164,13 @@ serve(async (req) => {
       
       const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/Messages.json`;
       const params = new URLSearchParams();
-      params.append("To", `whatsapp:${phone_number}`);
-      params.append("From", `whatsapp:${TWILIO_WHATSAPP_NUMBER}`);
-      params.append("Body", `✨ *${product.name}*`);
+      params.append("To", phone_number.startsWith("whatsapp:") ? phone_number : `whatsapp:${phone_number}`);
+      if (MESSAGING_SERVICE_SID) {
+        params.append("MessagingServiceSid", MESSAGING_SERVICE_SID);
+      } else {
+        params.append("From", TWILIO_WHATSAPP_NUMBER.startsWith("whatsapp:") ? TWILIO_WHATSAPP_NUMBER : `whatsapp:${TWILIO_WHATSAPP_NUMBER}`);
+      }
+      params.append("Body", `✨ *${String(product.name).trim()}* — ${product.currency || "MWK"} ${Number(product.price || 0).toLocaleString()}`);
       params.append("MediaUrl", imageUrl);
 
       try {

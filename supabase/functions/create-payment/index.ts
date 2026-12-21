@@ -97,6 +97,11 @@ serve(async (req) => {
     } = body;
 
     if (action === "create_payment") {
+      const numericAmount = Number(amount);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+        throw new Error(`Invalid payment amount: ${amount}`);
+      }
+
       const generatedTxRef = tx_ref ? tx_ref.replace(/[^a-zA-Z0-9]/g, "") : `FG${Date.now()}${Math.floor(Math.random() * 100000)}`;
 
       // Browser return URL loops back to this edge function's GET handler.
@@ -114,7 +119,7 @@ serve(async (req) => {
       const activeProvider = orchestrator.getProvider(resolvedProviderName);
 
       const response = await activeProvider.initializePayment({
-        amount: String(amount),
+        amount: String(numericAmount),
         currency: currency || "MWK",
         email: email || "",
         first_name: first_name || "",

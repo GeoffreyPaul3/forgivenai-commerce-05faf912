@@ -61,7 +61,7 @@ export function usePortfolioIntelligence(timeRangeDays: number) {
       const { data: ordersData, error: ordersError } = await supabase
         .from("orders")
         .select(
-          "id, total, status, created_at, items, customer_id, customer_phone, agent_id, agent_commission_total, total_vendor_cost, fsc_markup_total, cac_total, packaging_total, logistics_total, net_fsc_contribution"
+          "id, total, status, created_at, items, customer_id, customer_phone, agent_id, attributed_agent_id, agent_commission_total, total_vendor_cost, fsc_markup_total, cac_total, packaging_total, logistics_total, payment_provision_total, vat_equivalent_total, output_vat_liability, additional_ordinary_revenue, net_fsc_contribution, loyalty_discount_total, actual_packaging_cost, actual_gateway_fee, is_demo"
         )
         .in("status", ["paid", "confirmed", "processing", "shipped", "delivered"])
         .gte("created_at", cutoffDate.toISOString());
@@ -70,16 +70,18 @@ export function usePortfolioIntelligence(timeRangeDays: number) {
 
       const { data: ytdOrders } = await supabase
         .from("orders")
-        .select("total, status")
+        .select("total, status, is_demo")
         .in("status", ["paid", "confirmed", "processing", "shipped", "delivered"])
         .gte("created_at", yearStart);
 
-      const annualQualifyingTurnover = (ytdOrders || []).reduce((s, o: any) => s + Number(o.total || 0), 0);
+      const annualQualifyingTurnover = (ytdOrders || [])
+        .filter((o: any) => o.is_demo !== true)
+        .reduce((s, o: any) => s + Number(o.total || 0), 0);
 
       // 3. Fetch products
       const { data: productsData, error: productsError } = await supabase
         .from("products")
-        .select("id, name, vendor_cost, landed_cost, price, vendor_id, rights_type, stock_quantity, category");
+        .select("id, name, vendor_cost, landed_cost, price, vendor_id, rights_type, stock_quantity, category, tax_classification");
 
       if (productsError) throw productsError;
 

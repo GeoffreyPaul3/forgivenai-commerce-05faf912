@@ -358,6 +358,160 @@ async function validateTwilioRequest(req: Request, bodyText: string): Promise<bo
   return matched;
 }
 
+function normalizeProductText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[""'']/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function findMatchingProduct(rawName: string, products: any[] | null | undefined): any | null {
+  if (!rawName || !products?.length) return null;
+  const withoutParens = rawName.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const candidates = [normalizeProductText(rawName), normalizeProductText(withoutParens)].filter(Boolean);
+
+  for (const target of candidates) {
+    const exact = products.find((p) => normalizeProductText(p.name || "") === target);
+    if (exact) return exact;
+  }
+
+  let bestSubMatch: any = null;
+  let bestSubLen = 0;
+  for (const target of candidates) {
+    for (const p of products) {
+      const pNorm = normalizeProductText(p.name || "");
+      if (!pNorm) continue;
+      if ((pNorm.includes(target) || target.includes(pNorm)) && pNorm.length > bestSubLen) {
+        bestSubLen = pNorm.length;
+        bestSubMatch = p;
+      }
+    }
+  }
+  if (bestSubMatch) return bestSubMatch;
+
+  const tokenSource = candidates[1] || candidates[0];
+  const tokens = tokenSource.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+  if (tokens.length === 0) return null;
+
+  let bestScore = 0;
+  let scoredMatch: any = null;
+  for (const p of products) {
+    const nameNorm = normalizeProductText(p.name || "");
+    const haystack = `${nameNorm} ${normalizeProductText(p.category || "")} ${normalizeProductText(p.description || "")}`;
+    const hits = tokens.filter((tok) => haystack.includes(tok)).length;
+    const nameHits = tokens.filter((tok) => nameNorm.includes(tok)).length;
+    const ratio = hits / tokens.length;
+    const score = hits * 2 + nameHits * 3 + ratio;
+    if (hits >= Math.min(2, tokens.length) && ratio >= 0.5 && score > bestScore) {
+      bestScore = score;
+      scoredMatch = p;
+    }
+  }
+  return scoredMatch;
+}
+
+function getValidProductImageUrl(product: any): string | null {
+  if (!product || !Array.isArray(product.images)) return null;
+  for (const rawUrl of product.images) {
+    if (typeof rawUrl !== "string") continue;
+    const trimmed = rawUrl.trim();
+    if (/^https?:\/\/\S+/i.test(trimmed)) {
+      return trimmed.replace(/ /g, "%20");
+    }
+  }
+  return null;
+}
+
+function extractAndCleanProductTags(
+  rawText: string,
+  products: any[] | null | undefined
+): {
+  cleanedText: string;
+  mediaProducts: Array<{ product: any; imageUrl: string }>;
+} {
+  const tagRegex = /\{\{([^}]+)\}\}/g;
+  const seenIds = new Set<string>();
+  const mediaProducts: Array<{ product: any; imageUrl: string }> = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = tagRegex.exec(rawText)) !== null) {
+    const tagName = match[1].trim();
+    const product = findMatchingProduct(tagName, products);
+    if (product && !seenIds.has(product.id)) {
+      const imageUrl = getValidProductImageUrl(product);
+      if (imageUrl) {
+        seenIds.add(product.id);
+        mediaProducts.push({ product, imageUrl });
+      } else {
+        console.warn(`[Media] Matched "${product.name}" for tag "{{${tagName}}}" but it has no valid HTTP image URL.`);
+      }
+    } else if (!product) {
+      console.warn(`[Media] Could not match catalogue product for tag "{{${tagName}}}".`);
+    }
+    if (mediaProducts.length >= 3) break;
+  }
+
+  const cleanedText = rawText
+    .replace(/^[ \t]*\{\{[^}]+\}\}[ \t]*\r?\n?/gm, "")
+    .replace(/\{\{([^}]+)\}\}/g, (_full, inner) => {
+      const matched = findMatchingProduct(String(inner).trim(), products);
+      return `*${String(matched?.name || inner).trim()}*`;
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return { cleanedText, mediaProducts };
+}
+
+function sanitizeCustomerName(raw: unknown, fallback?: string | null): string {
+  const val = typeof raw === "string" ? raw.replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : "";
+  const lower = val.toLowerCase();
+  const isPlaceholder =
+    !val ||
+    lower === "guest" ||
+    lower === "name" ||
+    lower === "full name" ||
+    lower === "customer" ||
+    lower === "not provided" ||
+    lower === "n/a" ||
+    lower === "none" ||
+    val.startsWith("[") ||
+    val.startsWith("(");
+  if (!isPlaceholder) return val;
+  const fb = typeof fallback === "string" ? fallback.trim() : "";
+  return fb || "Valued Customer";
+}
+
+function sanitizeOptionalEmail(raw: unknown, fallback?: string | null): string {
+  const checkEmail = (candidate: unknown): string => {
+    const val = typeof candidate === "string" ? candidate.replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : "";
+    const lower = val.toLowerCase();
+    if (
+      !val ||
+      lower === "email@example.com" ||
+      lower === "not provided" ||
+      lower === "n/a" ||
+      lower === "none" ||
+      lower.includes("optional") ||
+      val.startsWith("[") ||
+      val.startsWith("(")
+    ) {
+      return "";
+    }
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val) ? val : "";
+  };
+  return checkEmail(raw) || checkEmail(fallback);
+}
+
+function parseJsonSafe(rawText: string): any {
+  try {
+    return rawText ? JSON.parse(rawText) : {};
+  } catch {
+    return { raw: rawText.slice(0, 500) };
+  }
+}
+
 async function sendWhatsApp(to: string, body: string, mediaUrl?: string, templateSid?: string) {
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !MESSAGING_SERVICE_SID) {
     throw new Error("Twilio credentials not configured (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, MESSAGING_SERVICE_SID)");
@@ -622,7 +776,8 @@ serve(async (req) => {
         .eq("status", "active")
         .limit(250);
       const productList = products?.map(p => {
-        let details = `- ${p.name} (${p.category || "General"}) — ${p.currency || "MWK"} ${p.price ?? 0}`;
+        const cleanName = (p.name || "").trim();
+        let details = `- ${cleanName} [Category: ${p.category || "General"}] — ${p.currency || "MWK"} ${p.price ?? 0}`;
         if (p.stock_quantity !== null && p.stock_quantity !== undefined) {
           details += p.stock_quantity > 0 ? ` | In stock: ${p.stock_quantity}` : ` | Out of stock`;
         }
@@ -634,6 +789,30 @@ serve(async (req) => {
         }
         return details;
       }).join("\n") || "No products available";
+
+      const sendAIResponseWithMedia = async (rawReply: string, templateSid = TEMPLATES.GENERAL_RESPONSE) => {
+        const { cleanedText, mediaProducts } = extractAndCleanProductTags(rawReply, products);
+        const textToSend = cleanedText || (mediaProducts.length > 0 ? `Here is our *${String(mediaProducts[0].product.name).trim()}*:` : "");
+
+        if (textToSend) {
+          await sendWhatsApp(from, textToSend, undefined, templateSid);
+          await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: textToSend });
+        }
+
+        for (const { product, imageUrl } of mediaProducts) {
+          const cleanName = String(product.name || "").trim();
+          const priceLabel = `${product.currency || "MWK"} ${Number(product.price || 0).toLocaleString()}`;
+          try {
+            await sendWhatsApp(from, `✨ *${cleanName}* — ${priceLabel}`, imageUrl, TEMPLATES.GENERAL_RESPONSE);
+            console.log(`[Media] ✅ Sent WhatsApp image for "${cleanName}" to ${customerPhone}`);
+          } catch (mediaErr: any) {
+            console.error(`[Media] ❌ Failed sending WhatsApp image for "${cleanName}" (${imageUrl}):`, mediaErr?.message || mediaErr);
+          }
+          if (mediaProducts.length > 1) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+          }
+        }
+      };
 
       // Get prior conversation history (latest 15 messages, excluding the just-inserted message to avoid duplicate user turns)
       const { data: rawHistory } = await supabase.from("messages").select("role, content").eq("conversation_id", convo.id).order("created_at", { ascending: false }).limit(16);
@@ -666,8 +845,7 @@ serve(async (req) => {
               incomingMediaType
             );
             const visionReply = await callVisionAI(visionApiKey, imageBase64, resolvedMime, productList, history, body);
-            await sendWhatsApp(from, visionReply, undefined, TEMPLATES.GENERAL_RESPONSE);
-            await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: visionReply });
+            await sendAIResponseWithMedia(visionReply, TEMPLATES.GENERAL_RESPONSE);
             console.log(`[Vision] ✅ Vision reply sent to ${customerPhone}`);
             handledByVision = true;
           } catch (visionErr) {
@@ -698,11 +876,11 @@ serve(async (req) => {
         
         // Fallback: If no pending_order, try parsing the MOST RECENT summary message
         if (!orderData) {
-          // ONLY look at the most recent AI message to prevent grabbing old orders
-          const { data: messages } = await supabase.from("messages").select("*").eq("conversation_id", convo.id).order("created_at", { ascending: false }).limit(3);
-          const lastAiMsg = messages?.find(m => m.role === "ai");
+          // Look for the most recent summary AI message (skipping transient error/status alerts)
+          const { data: messages } = await supabase.from("messages").select("*").eq("conversation_id", convo.id).order("created_at", { ascending: false }).limit(8);
+          const lastAiMsg = messages?.find(m => m.role === "ai" && (m.content.includes("*Total:*") || m.content.includes("*Product:*")));
           
-          if (lastAiMsg && (lastAiMsg.content.includes("*Total:*") || lastAiMsg.content.includes("*Product:*") || lastAiMsg.content.includes("MWK"))) {
+          if (lastAiMsg) {
             const c = lastAiMsg.content;
             // Flexible regex to handle different AI formatting
             const productMatch  = c.match(/\*Product:\*\s*(.+)/i) || c.match(/\*\*([^*]+)\*\*/) || c.match(/{{(.+?)}}/) || c.match(/image of\s+\*?\*?(.+?)\*?\*?\s+now/i);
@@ -723,8 +901,8 @@ serve(async (req) => {
                 size: sizeMatch?.[1]?.trim() || null,
                 color: colorMatch?.[1]?.trim() || null,
                 price: parseInt(priceMatch[1].replace(/,/g, "")),
-                customer_name: nameMatch?.[1]?.trim() || customer?.name || "Guest",
-                customer_email: emailMatch?.[1]?.trim() || customer?.email || "",
+                customer_name: sanitizeCustomerName(nameMatch?.[1], customer?.name),
+                customer_email: sanitizeOptionalEmail(emailMatch?.[1], customer?.email),
                 address: addressMatch?.[1]?.trim() || "",
                 phone: phoneMatch?.[1]?.trim() || customerPhone,
                 courier: courierMatch?.[1]?.trim() || "Unspecified"
@@ -736,13 +914,14 @@ serve(async (req) => {
 
         if (orderData) {
           try {
-            const productName   = orderData.product_name || "";
-            const quantity      = orderData.quantity || 1;
-            const price         = orderData.price || 0;
-            const custName      = orderData.customer_name || customer?.name || "Guest";
-            const custEmail     = orderData.customer_email || customer?.email || "";
+            const productName   = (orderData.product_name || "").trim();
+            const quantity      = Number(orderData.quantity) || 1;
+            const price         = Number(String(orderData.price || 0).replace(/,/g, "")) || 0;
+            const custName      = sanitizeCustomerName(orderData.customer_name, customer?.name);
+            const custEmail     = sanitizeOptionalEmail(orderData.customer_email, customer?.email);
             const custAddress   = orderData.address || "";
             const custPhone     = orderData.phone || customerPhone;
+            const hasRealName   = custName !== "Valued Customer";
             
             // Fix: If courier is empty or unspecified, default to Impala (as requested by user)
             let custCourier = orderData.courier || "Impala Courier";
@@ -763,81 +942,87 @@ serve(async (req) => {
             if (productName && price > 0) {
               console.log(`⚡ Processing order for ${productName} — MWK ${price}`);
 
-              const product = products?.find(p =>
-                p.name.toLowerCase() === productName.toLowerCase() ||
-                p.name.toLowerCase().includes(productName.toLowerCase())
-              );
+              const product = findMatchingProduct(productName, products);
+              const canonicalProductName = product?.name ? String(product.name).trim() : productName;
 
-              // Update customer/convo details
-              if (custName && custName !== "Guest") {
-                await supabase.from("conversations").update({ customer_name: custName, pending_order: null }).eq("id", convo.id);
+              // Update customer name only if non-placeholder
+              if (hasRealName) {
+                await supabase.from("conversations").update({ customer_name: custName }).eq("id", convo.id);
                 await supabase.from("customers").update({ name: custName }).eq("phone", customerPhone);
-              } else {
-                await supabase.from("conversations").update({ pending_order: null }).eq("id", convo.id);
               }
 
-              // Create order (order-level attribution model)
-              const isFirstOrder = customer ? (customer.total_orders === 0) : true;
-              const orderAttributionTs = agentId ? new Date().toISOString() : null;
-              const { data: newOrder, error: orderError } = await supabase.from("orders").insert({
-                customer_phone: customerPhone,
-                customer_name:  custName,
-                customer_email: custEmail !== "email@example.com" ? custEmail : null,
-                items: [{ 
-                  product_id: product?.id || null, 
-                  name: productName, 
-                  quantity, 
-                  price,
-                  size: orderData.size,
-                  color: orderData.color
-                }] as any,
-                total: price * quantity,
-                channel: "whatsapp",
-                agent_id: agentId,
-                is_first_order: isFirstOrder,
-                // ── Order-Level Attribution Fields ──
-                attributed_agent_id:   agentId,
-                attribution_source:    agentId ? (attributionSource ?? "whatsapp") : "direct",
-                attribution_timestamp: orderAttributionTs,
-                order_source_type:     "whatsapp",
-                notes: `Delivery Address: ${custAddress || 'Not specified'} | Contact: ${custPhone || 'Not specified'} | Courier: ${custCourier}`,
-                courier_name: custCourier,
-                status: "pending",
-              }).select().single();
-
-              // Clear conversation agent_id after order is placed.
-              // This ensures the next independent purchase by this customer
-              // is treated as a direct FSC sale unless a new referral is active.
-              if (newOrder) {
-                await supabase.from("conversations").update({ agent_id: null }).eq("id", convo.id);
+              // Reuse an un-initiated pending order on retry so replying YES twice doesn't duplicate orders
+              let newOrder: any = null;
+              if (orderData.order_id) {
+                const { data: existingOrder } = await supabase
+                  .from("orders")
+                  .select("*")
+                  .eq("id", orderData.order_id)
+                  .maybeSingle();
+                if (existingOrder && existingOrder.status === "pending" && !existingOrder.payment_reference) {
+                  newOrder = existingOrder;
+                  console.log(`♻️ Reusing existing pending order (YES intercept): ${newOrder.id}`);
+                }
               }
 
-              if (orderError || !newOrder) throw new Error(`Order creation failed: ${orderError?.message}`);
-              console.log(`✅ Order created (YES intercept): ${newOrder.id}`);
+              if (!newOrder) {
+                // Create order (order-level attribution model)
+                const isFirstOrder = customer ? (customer.total_orders === 0) : true;
+                const orderAttributionTs = agentId ? new Date().toISOString() : null;
+                const { data: insertedOrder, error: orderError } = await supabase.from("orders").insert({
+                  customer_phone: customerPhone,
+                  customer_name:  custName,
+                  customer_email: custEmail || null,
+                  items: [{ 
+                    product_id: product?.id || null, 
+                    name: canonicalProductName, 
+                    quantity, 
+                    price,
+                    size: orderData.size,
+                    color: orderData.color
+                  }] as any,
+                  total: price * quantity,
+                  channel: "whatsapp",
+                  agent_id: agentId,
+                  is_first_order: isFirstOrder,
+                  // ── Order-Level Attribution Fields ──
+                  attributed_agent_id:   agentId,
+                  attribution_source:    agentId ? (attributionSource ?? "whatsapp") : "direct",
+                  attribution_timestamp: orderAttributionTs,
+                  order_source_type:     "whatsapp",
+                  notes: `Delivery Address: ${custAddress || 'Not specified'} | Contact: ${custPhone || 'Not specified'} | Courier: ${custCourier}`,
+                  courier_name: custCourier,
+                  status: "pending",
+                }).select().single();
 
-              // Delivery Orchestrator Initialization
-              if (custCourier) {
-                // User requested to STRICTLY use Impala Courier for now and ignore Smart Deliveries
-                let providerCode = 'IMPALA_COURIER';
+                if (orderError || !insertedOrder) throw new Error(`Order creation failed: ${orderError?.message}`);
+                newOrder = insertedOrder;
+                console.log(`✅ Order created (YES intercept): ${newOrder.id}`);
 
-                const { data: provider } = await supabase.from('courier_providers').select('id').eq('code', providerCode).single();
-                if (provider) {
-                  const { error: insertError } = await supabase.from('delivery_orders').insert({
-                    order_id: newOrder.id,
-                    courier_provider_id: provider.id,
-                    receiver_name: custName || 'Customer',
-                    receiver_phone: custPhone,
-                    receiver_city: deliveryCity,
-                    receiver_address: custAddress || 'Not specified',
-                    delivery_type: orderData.delivery_type === 'door_to_door' ? 'door_to_door' : 'office_collection',
-                    delivery_fee: 0,
-                    parcel_status: 'pending'
-                  });
-                  
-                  if (insertError) {
-                    console.error("Failed to insert delivery_order (YES intercept):", insertError);
-                  } else {
-                    console.log(`✅ Delivery sequence initialized (YES intercept) for order ${newOrder.id} with ${providerCode}`);
+                // Delivery Orchestrator Initialization
+                if (custCourier) {
+                  // User requested to STRICTLY use Impala Courier for now and ignore Smart Deliveries
+                  const providerCode = 'IMPALA_COURIER';
+
+                  const { data: provider } = await supabase.from('courier_providers').select('id').eq('code', providerCode).single();
+                  if (provider) {
+                    const { error: insertError } = await supabase.from('delivery_orders').insert({
+                      order_id: newOrder.id,
+                      courier_provider_id: provider.id,
+                      receiver_name: custName || 'Customer',
+                      receiver_phone: custPhone,
+                      receiver_city: deliveryCity,
+                      receiver_address: custAddress || 'Not specified',
+                      delivery_type: orderData.delivery_type === 'door_to_door' ? 'door_to_door' : 'office_collection',
+                      delivery_fee: 0,
+                      parcel_status: 'pending'
+                    });
+                    
+                    if (insertError) {
+                      console.error("Failed to insert delivery_order (YES intercept):", insertError);
+                    } else {
+                      console.log(`✅ Delivery sequence initialized (YES intercept) for order ${newOrder.id} with ${providerCode}`);
+                    }
                   }
                 }
               }
@@ -860,19 +1045,27 @@ serve(async (req) => {
                   currency:    "MWK",
                   email:       custEmail,
                   first_name:  custName,
-                  title:       `Forgiven: ${productName}`,
+                  title:       `Forgiven: ${canonicalProductName}`,
                 }),
               });
 
-              const payData = await payRes.json();
+              const payRawText = await payRes.text();
+              const payData = parseJsonSafe(payRawText);
               
               if (payData.success && payData.checkout_url) {
-                const linkMsg = `✅ Order confirmed, ${custName.split(" ")[0]}! 🎉\n\n💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, Mpamba, or Card.\nWe'll start processing your *${productName}* as soon as payment is confirmed! 🚀✨`;
+                // Clear pending_order and conversation agent_id once payment link succeeds
+                await supabase.from("conversations").update({ pending_order: null, agent_id: null }).eq("id", convo.id);
+                const firstNameGreeting = hasRealName ? `, ${custName.split(" ")[0]}` : "";
+                const linkMsg = `✅ Order confirmed${firstNameGreeting}! 🎉\n\n💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, Mpamba, or Card.\nWe'll start processing your *${canonicalProductName}* as soon as payment is confirmed! 🚀✨`;
                 await sendWhatsApp(from, linkMsg, undefined, TEMPLATES.ORDER_CONFIRMATION);
                 await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link sent: ${payData.checkout_url}` });
                 console.log(`✅ Payment link sent (YES intercept) to ${from}: ${payData.checkout_url}`);
               } else {
-                const errDetail = payData.error || JSON.stringify(payData);
+                // Preserve pending_order with order_id so retrying YES reuses the same order
+                await supabase.from("conversations").update({
+                  pending_order: { ...orderData, order_id: newOrder.id },
+                }).eq("id", convo.id);
+                const errDetail = payData.error || payData.raw || JSON.stringify(payData);
                 console.error("❌ OneKhusa failed (YES intercept):", errDetail);
                 await sendWhatsApp(from, `⚠️ We're having a brief issue generating your payment link. Our team will send it to you within a few minutes. Sorry for the inconvenience! 🙏`, undefined, TEMPLATES.SUPPORT_FOLLOWUP);
                 await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link generation failed: ${errDetail}` });
@@ -1045,8 +1238,8 @@ Followed by ONLY: "Perfect! I'm generating your secure payment link right now...
 DO NOT add any payment URL after this message. The actual link will be sent separately by our system.
 
 MEDIA CAPABILITIES:
-- You are integrated with a selective image delivery system.
-- To send a product photo, you MUST wrap the EXACT product name in double curly braces: {{Product Name}}.
+- You are integrated with a direct product image delivery system.
+- To send a product photo, wrap ONLY the exact product name from AVAILABLE PRODUCTS in double curly braces without adding category labels or extra text, e.g.: {{Ballerina flat}}.
 - ONLY trigger an image when:
   a) The customer specifically asks for a photo or image.
   b) The customer selects a single product and expresses interest.
@@ -1089,11 +1282,12 @@ ${productList}`;
       const processOrderAndSendPayment = async (orderData: any, cleanText: string) => {
         const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
         const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-        const product = products?.find(p => p.name.toLowerCase() === orderData.product_name.toLowerCase());
+        const product = findMatchingProduct(orderData.product_name || "", products);
+        const canonicalProductName = product?.name ? String(product.name).trim() : String(orderData.product_name || "").trim();
 
-        // Default to AUTO if the AI forgot or user didn't specify
-        if (!orderData.courier || orderData.courier.toLowerCase() === 'unspecified') {
-          orderData.courier = 'AUTO';
+        // Strictly use Impala Courier by default
+        if (!orderData.courier || orderData.courier.toLowerCase() === 'unspecified' || orderData.courier.toLowerCase() === 'auto') {
+          orderData.courier = 'Impala Courier';
         }
 
         // Clean up literal placeholder text from AI if present
@@ -1107,6 +1301,10 @@ ${productList}`;
           orderData.phone = customerPhone;
         }
 
+        const sanitizedCustName = sanitizeCustomerName(orderData.customer_name, customer?.name);
+        const sanitizedCustEmail = sanitizeOptionalEmail(orderData.customer_email, customer?.email);
+        const hasRealName = sanitizedCustName !== "Valued Customer";
+
         // Extract city from address if delivery_city is missing
         let finalCity = orderData.delivery_city || "";
         if (!finalCity && orderData.address) {
@@ -1119,17 +1317,18 @@ ${productList}`;
           finalCity = "Lilongwe"; 
         }
 
-        // Update customer name
-        if (orderData.customer_name && orderData.customer_name !== "Full Name" && orderData.customer_name !== "Name") {
-          await supabase.from("conversations").update({ customer_name: orderData.customer_name, pending_order: null }).eq("id", convo.id);
-          await supabase.from("customers").update({ name: orderData.customer_name }).eq("phone", customerPhone);
-        } else {
-          await supabase.from("conversations").update({ pending_order: null }).eq("id", convo.id);
+        // Update customer name only if real
+        if (hasRealName) {
+          await supabase.from("conversations").update({ customer_name: sanitizedCustName }).eq("id", convo.id);
+          await supabase.from("customers").update({ name: sanitizedCustName }).eq("phone", customerPhone);
         }
 
-        // Send the "generating" confirmation text to customer first
-        await sendWhatsApp(from, cleanText, undefined, TEMPLATES.ORDER_CONFIRMATION);
-        await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: cleanText });
+        // Send the "generating" confirmation text to customer first (stripped of any raw {{...}} tags)
+        const { cleanedText: safeText } = extractAndCleanProductTags(cleanText, products);
+        if (safeText) {
+          await sendWhatsApp(from, safeText, undefined, TEMPLATES.ORDER_CONFIRMATION);
+          await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: safeText });
+        }
 
         // ── Calculate Delivery Fee if Smart Deliveries ──
         const parsedPrice = typeof orderData.price === 'string' ? parseFloat(orderData.price.replace(/,/g, '')) : orderData.price;
@@ -1146,75 +1345,83 @@ ${productList}`;
           deliveryFee = 0; 
         }
 
-        // Create order record (order-level attribution model)
+        // Create or reuse pending order record (order-level attribution model)
         const isFirstOrder = customer ? (customer.total_orders === 0) : true;
         const orderAttributionTs = agentId ? new Date().toISOString() : null;
         
         const finalAddress = orderData.address || "Not specified";
         const finalPhone = orderData.phone || customerPhone || "Not specified";
-        
-        const { data: newOrder, error: orderError } = await supabase.from("orders").insert({
-          customer_phone: customerPhone,
-          customer_name: orderData.customer_name,
-          customer_email: orderData.customer_email !== "email@example.com" ? orderData.customer_email : null,
-          items: [{ 
-            product_id: product?.id || null, 
-            name: orderData.product_name, 
-            quantity: parsedQty || 1, 
-            price: parsedPrice || 0,
-            size: orderData.size,
-            color: orderData.color
-          }] as any,
-          total: finalOrderTotal,
-          channel: "whatsapp",
-          agent_id: agentId,
-          is_first_order: isFirstOrder,
-          // ── Order-Level Attribution Fields ──
-          attributed_agent_id:   agentId,
-          attribution_source:    agentId ? (attributionSource ?? "whatsapp") : "direct",
-          attribution_timestamp: orderAttributionTs,
-          order_source_type:     "whatsapp",
-          notes: `Delivery Address: ${finalAddress} | Contact: ${finalPhone} | Courier: ${orderData.courier || 'Unspecified'}`,
-          courier_name: orderData.courier || 'Unspecified',
-          status: finalStatus,
-        }).select().single();
 
-        // Clear conversation agent_id after order is placed.
-        if (newOrder) {
-          await supabase.from("conversations").update({ agent_id: null }).eq("id", convo.id);
+        let newOrder: any = null;
+        if (orderData.order_id) {
+          const { data: existingOrder } = await supabase
+            .from("orders")
+            .select("*")
+            .eq("id", orderData.order_id)
+            .maybeSingle();
+          if (existingOrder && existingOrder.status === "pending" && !existingOrder.payment_reference) {
+            newOrder = existingOrder;
+          }
         }
 
-        if (orderError) {
-          console.error("Failed to create order:", orderError);
-          throw new Error(`Order creation failed: ${orderError.message}`);
-        }
+        if (!newOrder) {
+          const { data: insertedOrder, error: orderError } = await supabase.from("orders").insert({
+            customer_phone: customerPhone,
+            customer_name: sanitizedCustName,
+            customer_email: sanitizedCustEmail || null,
+            items: [{ 
+              product_id: product?.id || null, 
+              name: canonicalProductName, 
+              quantity: parsedQty || 1, 
+              price: parsedPrice || 0,
+              size: orderData.size,
+              color: orderData.color
+            }] as any,
+            total: finalOrderTotal,
+            channel: "whatsapp",
+            agent_id: agentId,
+            is_first_order: isFirstOrder,
+            // ── Order-Level Attribution Fields ──
+            attributed_agent_id:   agentId,
+            attribution_source:    agentId ? (attributionSource ?? "whatsapp") : "direct",
+            attribution_timestamp: orderAttributionTs,
+            order_source_type:     "whatsapp",
+            notes: `Delivery Address: ${finalAddress} | Contact: ${finalPhone} | Courier: ${orderData.courier || 'Impala Courier'}`,
+            courier_name: orderData.courier || 'Impala Courier',
+            status: finalStatus,
+          }).select().single();
 
-        if (!newOrder) throw new Error("Order creation returned no data");
+          if (orderError) {
+            console.error("Failed to create order:", orderError);
+            throw new Error(`Order creation failed: ${orderError.message}`);
+          }
+          if (!insertedOrder) throw new Error("Order creation returned no data");
+          newOrder = insertedOrder;
 
-        console.log(`✅ Order created: ${newOrder.id} for ${orderData.product_name} — MWK ${newOrder.total}`);
+          console.log(`✅ Order created: ${newOrder.id} for ${canonicalProductName} — MWK ${newOrder.total}`);
 
-        if (orderData.courier) {
-          let providerCode = 'SMART_DELIVERIES'; // Default
-          if (orderData.courier.toLowerCase().includes("impala")) providerCode = 'IMPALA_COURIER';
+          if (orderData.courier) {
+            const providerCode = 'IMPALA_COURIER';
 
-          const { data: provider } = await supabase.from('courier_providers').select('id').eq('code', providerCode).single();
-          if (provider) {
-            const { error: insertError } = await supabase.from('delivery_orders').insert({
-              order_id: newOrder.id,
-              courier_provider_id: provider.id,
-              receiver_name: orderData.customer_name || 'Customer',
-              receiver_phone: finalPhone,
-              receiver_city: finalCity,
-              receiver_address: finalAddress,
-              delivery_type: orderData.delivery_type === 'door_to_door' ? 'door_to_door' : 'office_collection',
-              delivery_fee: deliveryFee,
-              parcel_status: 'pending'
-            });
-            
-            if (insertError) {
-              console.error("Failed to insert delivery_order:", insertError);
-            } else {
-              console.log(`✅ Delivery sequence initialized for order ${newOrder.id} with provider ${providerCode}`);
+            const { data: provider } = await supabase.from('courier_providers').select('id').eq('code', providerCode).single();
+            if (provider) {
+              const { error: insertError } = await supabase.from('delivery_orders').insert({
+                order_id: newOrder.id,
+                courier_provider_id: provider.id,
+                receiver_name: sanitizedCustName || 'Customer',
+                receiver_phone: finalPhone,
+                receiver_city: finalCity,
+                receiver_address: finalAddress,
+                delivery_type: orderData.delivery_type === 'door_to_door' ? 'door_to_door' : 'office_collection',
+                delivery_fee: deliveryFee,
+                parcel_status: 'pending'
+              });
+              
+              if (insertError) {
+                console.error("Failed to insert delivery_order:", insertError);
+              } else {
+                console.log(`✅ Delivery sequence initialized for order ${newOrder.id} with provider ${providerCode}`);
+              }
             }
           }
         }
@@ -1232,16 +1439,18 @@ ${productList}`;
             order_id: newOrder.id,
             amount: newOrder.total,
             currency: "MWK",
-            email: orderData.customer_email,
-            first_name: orderData.customer_name,
-            title: `Forgiven: ${orderData.product_name}`,
+            email: sanitizedCustEmail,
+            first_name: sanitizedCustName,
+            title: `Forgiven: ${canonicalProductName}`,
           }),
         });
 
-        const payData = await payRes.json();
+        const payRawText = await payRes.text();
+        const payData = parseJsonSafe(payRawText);
         console.log("OneKhusa response:", JSON.stringify(payData));
 
         if (payData.success && payData.checkout_url) {
+          await supabase.from("conversations").update({ pending_order: null, agent_id: null }).eq("id", convo.id);
           await sendWhatsApp(
             from,
             `💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, Mpamba, or Card. We'll start processing your order as soon as payment is confirmed! ✨`,
@@ -1251,7 +1460,10 @@ ${productList}`;
           await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link sent: ${payData.checkout_url}` });
           console.log(`✅ Payment link sent to ${from}: ${payData.checkout_url}`);
         } else {
-          const errDetail = payData.error || JSON.stringify(payData);
+          await supabase.from("conversations").update({
+            pending_order: { ...orderData, order_id: newOrder.id },
+          }).eq("id", convo.id);
+          const errDetail = payData.error || payData.raw || JSON.stringify(payData);
           console.error("❌ OneKhusa did not return checkout_url:", errDetail);
           await sendWhatsApp(
             from,
@@ -1271,7 +1483,7 @@ ${productList}`;
           await processOrderAndSendPayment(orderData, cleanText);
         } catch (e) {
           console.error("Order processing error (from ORDER_JSON):", e);
-          await sendWhatsApp(from, aiResponse.replace(/###ORDER_JSON###[\s\S]*?###END_ORDER_JSON###/, "").trim(), undefined, TEMPLATES.GENERAL_RESPONSE);
+          await sendAIResponseWithMedia(aiResponse.replace(/###ORDER_JSON###[\s\S]*?###END_ORDER_JSON###/, "").trim(), TEMPLATES.GENERAL_RESPONSE);
         }
       } else if (
         // ── Fallback: AI said "generating" but forgot the JSON block ──
@@ -1286,13 +1498,11 @@ ${productList}`;
           await processOrderAndSendPayment(orderData, cleanText);
         } catch (e) {
           console.error("Order processing error (from pending_order fallback):", e);
-          await sendWhatsApp(from, aiResponse, undefined, TEMPLATES.GENERAL_RESPONSE);
-          await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: aiResponse });
+          await sendAIResponseWithMedia(aiResponse, TEMPLATES.GENERAL_RESPONSE);
         }
       } else {
         // ── Normal conversational response ──
-        await sendWhatsApp(from, aiResponse, undefined, TEMPLATES.GENERAL_RESPONSE);
-        await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: aiResponse });
+        await sendAIResponseWithMedia(aiResponse, TEMPLATES.GENERAL_RESPONSE);
       }
 
       return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
