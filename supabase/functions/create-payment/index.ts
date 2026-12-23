@@ -23,13 +23,23 @@ serve(async (req) => {
     const orchestrator = new PaymentOrchestrator();
     const requestUrl = new URL(req.url);
 
-    // Fetch default provider from settings (defaulting to OneKhusa)
-    let defaultProvider = 'onekhusa';
+    // Fetch default and enabled providers from settings (defaulting to PayChangu)
+    let defaultProvider = 'paychangu';
+    let paychanguEnabled = 'true';
+    let onekhusaEnabled = 'false';
     try {
-      const { data: setting } = await supabase.from('settings').select('value').eq('key', 'default_payment_provider').maybeSingle();
-      if (setting && setting.value) defaultProvider = setting.value;
+      const { data: settingsRows } = await supabase
+        .from('settings')
+        .select('key, value')
+        .in('key', ['default_payment_provider', 'paychangu_enabled', 'onekhusa_enabled']);
+      if (settingsRows && settingsRows.length > 0) {
+        const cfgMap = Object.fromEntries(settingsRows.map((r: any) => [r.key, r.value]));
+        if (cfgMap.default_payment_provider) defaultProvider = String(cfgMap.default_payment_provider).toLowerCase();
+        if (cfgMap.paychangu_enabled !== undefined) paychanguEnabled = String(cfgMap.paychangu_enabled).toLowerCase();
+        if (cfgMap.onekhusa_enabled !== undefined) onekhusaEnabled = String(cfgMap.onekhusa_enabled).toLowerCase();
+      }
     } catch(e) {
-      console.error("Could not fetch default provider, falling back to onekhusa");
+      console.error("Could not fetch default provider settings, falling back to paychangu", e);
     }
 
     if (req.method === "GET") {
@@ -110,10 +120,11 @@ serve(async (req) => {
       const callbackUrl = `${SUPABASE_URL}/functions/v1/create-payment`;
       const browserReturnUrl = `${SUPABASE_URL}/functions/v1/create-payment?tx_ref=${generatedTxRef}`;
 
-      let resolvedProviderName = (provider || defaultProvider || "onekhusa").toLowerCase();
-      if (resolvedProviderName === "paychangu" && !Deno.env.get("PAYCHANGU_SECRET_KEY")) {
-        console.warn("PayChangu selected/configured without PAYCHANGU_SECRET_KEY; routing payment to OneKhusa.");
+      let resolvedProviderName = (provider || defaultProvider || "paychangu").toLowerCase();
+      if (resolvedProviderName === "paychangu" && paychanguEnabled === "false" && onekhusaEnabled === "true") {
         resolvedProviderName = "onekhusa";
+      } else if (resolvedProviderName === "onekhusa" && onekhusaEnabled === "false" && paychanguEnabled === "true" && !provider) {
+        resolvedProviderName = "paychangu";
       }
 
       const activeProvider = orchestrator.getProvider(resolvedProviderName);
@@ -193,9 +204,19 @@ serve(async (req) => {
     }
     
     if (action === "webhook") {
-       // Identify provider from body or query params
-       const webhookProvider = orchestrator.getProvider(provider || 'onekhusa');
-       const webhookResult = await webhookProvider.handleWebhook(req);
+       // Rebuild Request because req.text() was already consumed above
+       const webhookReq = new Request(req.url, {
+         method: "POST",
+         headers: req.headers,
+         body: rawBody,
+       });
+       const inferredProvider =
+         provider ||
+         (body?.data?.sourceReferenceNumber || body?.sourceReferenceNumber || body?.paymentTransactionId
+           ? "onekhusa"
+           : defaultProvider || "paychangu");
+       const webhookProvider = orchestrator.getProvider(inferredProvider);
+       const webhookResult = await webhookProvider.handleWebhook(webhookReq);
        
        if (webhookResult.success && webhookResult.tx_ref) {
           // Sync it
@@ -214,6 +235,57 @@ serve(async (req) => {
        }
        
        return new Response(JSON.stringify({ received: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // Auto-detect PayChangu server-side webhooks (POST without 'action')
+    const hasOneKhusaFields = Boolean(
+      body?.data?.sourceReferenceNumber ||
+      body?.data?.paymentTransactionId ||
+      body?.sourceReferenceNumber ||
+      body?.paymentTransactionId
+    );
+    const isPayChanguCallback =
+      !action &&
+      !hasOneKhusaFields &&
+      (body?.event_type === "api.charge.payment" ||
+        body?.event_type === "checkout.payment" ||
+        Boolean(body?.data?.tx_ref || body?.tx_ref || body?.reference));
+
+    if (isPayChanguCallback) {
+      console.log("Detected PayChangu server callback (no 'action' field):", JSON.stringify(body));
+      const fakePayChanguReq = new Request(req.url, {
+        method: "POST",
+        headers: req.headers,
+        body: rawBody,
+      });
+      const webhookProvider = orchestrator.getProvider("paychangu");
+      const webhookResult = await webhookProvider.handleWebhook(fakePayChanguReq);
+
+      if (!webhookResult.success && webhookResult.error?.includes("signature")) {
+        return new Response(JSON.stringify({ error: webhookResult.error }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      if (webhookResult.success && webhookResult.tx_ref) {
+        await verifyAndSyncPayment({
+          txRef: webhookResult.tx_ref,
+          orchestrator,
+          supabase,
+          twilio: {
+            accountSid: TWILIO_ACCOUNT_SID,
+            authToken: TWILIO_AUTH_TOKEN,
+            messagingServiceSid: MESSAGING_SERVICE_SID,
+          },
+          preVerifiedStatus: webhookResult.status,
+          externalReference: webhookResult.external_reference,
+        });
+      }
+
+      return new Response(JSON.stringify({ received: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
     // Fix 5: Auto-detect OneKhusa server-side callbacks.
@@ -297,7 +369,7 @@ async function verifyAndSyncPayment({
      throw new Error(`Order not found for tx_ref: ${txRef}`);
   }
 
-  const providerName = existingOrder.payment_provider || 'onekhusa';
+  const providerName = existingOrder.payment_provider || 'paychangu';
   const provider = orchestrator.getProvider(providerName);
 
   let paymentStatus = preVerifiedStatus;

@@ -845,6 +845,71 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function buildProductVariationFallbacks(prod: any): any[] {
+  if (!prod) return [];
+  const rawUrls: unknown[] = [
+    ...(Array.isArray(prod.images) ? prod.images : typeof prod.images === "string" ? [prod.images] : []),
+    ...(Array.isArray(prod.variant_images) ? prod.variant_images : []),
+    prod.image_url,
+  ];
+  const seenUrls = new Set<string>();
+  const urls: string[] = [];
+  for (const u of rawUrls) {
+    if (typeof u !== "string") continue;
+    const cleaned = u.trim().replace(/ /g, "%20");
+    if (/^https?:\/\/\S+/i.test(cleaned) && !seenUrls.has(cleaned)) {
+      seenUrls.add(cleaned);
+      urls.push(cleaned);
+    }
+  }
+
+  const rawColors: string[] = [];
+  const colorInputs = Array.isArray(prod.colors) ? prod.colors : typeof prod.colors === "string" ? [prod.colors] : [];
+  for (const c of colorInputs) {
+    if (typeof c !== "string") continue;
+    for (const part of c.split(/[,/|&]+/)) {
+      const trimmed = part.trim();
+      if (trimmed && !rawColors.some((x) => x.toLowerCase() === trimmed.toLowerCase())) {
+        rawColors.push(trimmed);
+      }
+    }
+  }
+
+  if (urls.length > 1) {
+    return urls.map((url, idx) => ({
+      url,
+      details: {
+        variationId: idx + 1,
+        primaryColor: rawColors[idx] || `Variation ${idx + 1}`,
+        garmentType: prod.category || "Product",
+        name: `${rawColors[idx] || `Variation ${idx + 1}`} ${prod.category || "Product"}`.trim(),
+      },
+    }));
+  }
+  if (urls.length === 1 && rawColors.length > 1) {
+    return rawColors.map((color, idx) => ({
+      url: urls[0],
+      details: {
+        variationId: idx + 1,
+        primaryColor: color,
+        targetColorOverride: idx > 0 ? color : undefined,
+        isRecolorVariant: idx > 0,
+        garmentType: prod.category || "Product",
+        name: `${color} ${prod.category || "Product"}`.trim(),
+      },
+    }));
+  }
+  return urls.length > 0
+    ? [{ url: urls[0], details: { variationId: 1, primaryColor: rawColors[0] || "Original", garmentType: prod.category || "Product" } }]
+    : [];
+}
+
+function getVariantKey(productId: string, variant: any): string {
+  const url = String(variant?.url || "").trim();
+  const color = String(variant?.details?.primaryColor || variant?.details?.name || "").trim().toLowerCase();
+  return `${productId}__${url}__${color}`;
+}
+
 function UGCStudio() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -860,6 +925,7 @@ function UGCStudio() {
   const [avatarMakeup, setAvatarMakeup] = useState("");
   const [avatarSkinTone, setAvatarSkinTone] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
+  const [avatarProductMatchKey, setAvatarProductMatchKey] = useState("");
   const [selectedInfluencerId, setSelectedInfluencerId] = useState<string>("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadedPreview, setUploadedPreview] = useState("");
@@ -901,6 +967,7 @@ function UGCStudio() {
     clearUpload();
     setSelectedInfluencerId(inf.id);
     setAvatarUrl(inf.avatar_url);
+    setAvatarProductMatchKey("");
     if (inf.gender) setAvatarGender(inf.gender);
     if (inf.ethnicity) setAvatarEthnicity(inf.ethnicity);
     const meta = inf.metadata || {};
@@ -916,6 +983,7 @@ function UGCStudio() {
     setUploadedFile(file);
     setUploadedPreview(URL.createObjectURL(file));
     setAvatarUrl("");
+    setAvatarProductMatchKey("");
     setSelectedInfluencerId("");
     toast({ title: "Avatar uploaded!", description: `Using ${file.name} as your avatar reference` });
   };
@@ -933,6 +1001,7 @@ function UGCStudio() {
       const normalizedHair = normalizeStyleOption(avatarHairstyle);
       const normalizedMakeup = normalizeStyleOption(avatarMakeup);
       const normalizedSkinTone = normalizeStyleOption(avatarSkinTone);
+      const activeFirstVariant = selectedVariations[0] || buildProductVariationFallbacks(selectedProd)[0] || null;
       const body: any = {
         action: "generate-avatar",
         gender: avatarGender,
@@ -944,9 +1013,8 @@ function UGCStudio() {
         complexion: normalizedSkinTone,
         productName: selectedProd?.name,
         productCategory: selectedProd?.category,
-        // Send ONLY the primary product image URL as a direct string for quick access
-        productImageUrl: selectedProd?.images?.[0] || null,
-        // Also send the full product object so the edge function has ALL images for fidelity anchoring
+        productImageUrl: activeFirstVariant?.url || selectedProd?.images?.[0] || null,
+        variantDetails: activeFirstVariant?.details,
         product: selectedProd ? {
           id: selectedProd.id,
           name: selectedProd.name,
@@ -966,6 +1034,11 @@ function UGCStudio() {
       if (error || data?.error) throw await extractEdgeFunctionError(error, data);
       if (data?.imageUrl) {
         setAvatarUrl(data.imageUrl);
+        if (selectedProd && activeFirstVariant) {
+          setAvatarProductMatchKey(getVariantKey(selectedProd.id, activeFirstVariant));
+        } else {
+          setAvatarProductMatchKey("");
+        }
         // Don't clear upload - keep it as reference
         toast({ title: "Avatar generated with your product!" });
       }
@@ -1042,148 +1115,183 @@ function UGCStudio() {
     setVideoUrl("");
     
     try {
-      const varsToGen = selectedVariations.length > 0 ? selectedVariations : [{ url: selectedProd.images?.[0] }];
-      const resultUrls: string[] = [];
-      
+      const varsToGen = selectedVariations.length > 0
+        ? selectedVariations
+        : buildProductVariationFallbacks(selectedProd);
+      if (varsToGen.length === 0) {
+        throw new Error("Selected product has no valid image URL.");
+      }
+      const completedItems: Array<{ url: string; colorLabel?: string }> = [];
+      const failedErrors: string[] = [];
+
       for (const [idx, variant] of varsToGen.entries()) {
+        const colorLabel = variant.details?.primaryColor || (varsToGen.length > 1 ? `Colour ${idx + 1}` : "");
         if (varsToGen.length > 1) {
-          toast({ title: `Rendering Video ${idx + 1}/${varsToGen.length}...` });
-        }
-        
-        const body: any = {
-          action: "generate-ugc-video",
-          productImageUrl: variant.url,
-          product: {
-            id: `live_${selectedProd.id}`,
-            name: selectedProd.name,
-            category: selectedProd.category,
-            images: Array.isArray(selectedProd.images) ? selectedProd.images.filter(Boolean) : [],
-            description: selectedProd.description,
-            is_composite: selectedProd.is_composite ?? false,
-            variant_images: Array.isArray(selectedProd.variant_images) ? selectedProd.variant_images.filter(Boolean) : [],
-          },
-          influencerImageUrl: currentAvatar,
-          avatarGender,
-          avatarEthnicity,
-          hairstyle: normalizeStyleOption(avatarHairstyle),
-          makeup: normalizeStyleOption(avatarMakeup),
-          skinTone: normalizeStyleOption(avatarSkinTone),
-          complexion: normalizeStyleOption(avatarSkinTone),
-          productName: selectedProd.name,
-          productCategory: selectedProd.category,
-          productDescription: selectedProd.description,
-          variantDetails: variant.details,
-          isUGC,
-          setting: avatarSetting,
-          scriptText: scriptData?.lipSyncScript || script
-        };
-
-        if (uploadedFile && uploadedFile.type.startsWith("image/")) {
-          const base64 = await fileToBase64(uploadedFile);
-          body.avatarImageBase64 = base64;
+          toast({ title: `Rendering Video ${idx + 1}/${varsToGen.length}${colorLabel ? ` (${colorLabel})` : ""}...` });
         }
 
-        // Phase 1: Submit job
-        const { data: submitData, error: submitError } = await supabase.functions.invoke("ugc-generate", { body });
-        if (submitError || submitData?.error) throw await extractEdgeFunctionError(submitError, submitData);
+        try {
+          const variantKey = getVariantKey(selectedProd.id, variant);
+          const canSkipVTON = Boolean(
+            avatarUrl &&
+            !uploadedFile &&
+            !variant.details?.isRecolorVariant &&
+            avatarProductMatchKey &&
+            avatarProductMatchKey === variantKey
+          );
 
-        if (submitData?.masterFrameUrl && idx === 0) setAvatarUrl(submitData.masterFrameUrl);
-        if (submitData?.fidelityScore !== undefined && idx === 0) setVideoFidelityScore(submitData.fidelityScore);
-        setVideoProgress(30);
+          const body: any = {
+            action: "generate-ugc-video",
+            productImageUrl: variant.url,
+            product: {
+              id: `live_${selectedProd.id}`,
+              name: selectedProd.name,
+              category: selectedProd.category,
+              images: [variant.url],
+              description: selectedProd.description,
+              is_composite: selectedProd.is_composite ?? false,
+              variant_images: Array.isArray(selectedProd.variant_images) ? selectedProd.variant_images.filter(Boolean) : [],
+            },
+            influencerImageUrl: currentAvatar,
+            avatarGender,
+            avatarEthnicity,
+            hairstyle: normalizeStyleOption(avatarHairstyle),
+            makeup: normalizeStyleOption(avatarMakeup),
+            skinTone: normalizeStyleOption(avatarSkinTone),
+            complexion: normalizeStyleOption(avatarSkinTone),
+            productName: selectedProd.name,
+            productCategory: selectedProd.category,
+            productDescription: selectedProd.description,
+            variantDetails: variant.details,
+            skipVTON: canSkipVTON,
+            musicPrompt: scriptData?.musicPrompt,
+            isUGC,
+            setting: avatarSetting,
+            scriptText: scriptData?.lipSyncScript || script,
+          };
 
-        if (!submitData?.pending) {
-          if (submitData?.videoUrl) {
-            resultUrls.push(submitData.videoUrl);
-            if (submitData?.audioUrl) setAudioTrackUrl(submitData.audioUrl);
+          if (uploadedFile && uploadedFile.type.startsWith("image/")) {
+            const base64 = await fileToBase64(uploadedFile);
+            body.avatarImageBase64 = base64;
           }
-          continue;
-        }
 
-        // Phase 2: Poll check-video-status
-        if (varsToGen.length === 1) {
-          const providerLabel = submitData?.provider === "wanx" ? "Wanx" : submitData?.provider === "veo" ? "Veo" : "Kling";
-          toast({ title: "🎬 Video job submitted!", description: `${providerLabel} is generating your video. Polling for result...` });
-        }
-        
-        const { requestId, statusUrl: jobStatusUrl, responseUrl: jobResponseUrl, provider: jobProvider } = submitData;
-        let pollAttempt = 0;
-        const MAX_POLLS = 90; 
-        const POLL_INTERVAL_MS = 4000;
-        let jobCompleted = false;
+          // Phase 1: Submit job
+          const { data: submitData, error: submitError } = await supabase.functions.invoke("ugc-generate", { body });
+          if (submitError || submitData?.error) throw await extractEdgeFunctionError(submitError, submitData);
 
-        while (pollAttempt < MAX_POLLS && !jobCompleted) {
-          pollAttempt++;
-          await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
-          setVideoProgress(Math.min(90, 30 + Math.floor((pollAttempt / MAX_POLLS) * 60)));
+          if (submitData?.masterFrameUrl && idx === 0) setAvatarUrl(submitData.masterFrameUrl);
+          if (submitData?.fidelityScore !== undefined && idx === 0) setVideoFidelityScore(submitData.fidelityScore);
+          setVideoProgress(30);
 
-          const { data: statusData, error: statusError } = await supabase.functions.invoke("ugc-generate", {
-            body: {
-              action: "check-video-status",
-              provider: jobProvider,
-              requestId,
-              statusUrl: jobStatusUrl,
-              responseUrl: jobResponseUrl,
-              masterFrameUrl: submitData.masterFrameUrl,
-              productName: selectedProd.name,
-              voiceId: body.voiceId,
-              musicPrompt: body.musicPrompt,
-              scriptText: scriptData?.lipSyncScript || script,
-              setting: avatarSetting,
+          if (!submitData?.pending) {
+            if (submitData?.videoUrl) {
+              completedItems.push({ url: submitData.videoUrl, colorLabel });
+              if (submitData?.audioUrl) setAudioTrackUrl(submitData.audioUrl);
             }
-          });
-
-          if (statusError) continue;
-          if (statusData?.error) throw new Error(statusData.error);
-
-          if (statusData?.status === "COMPLETED" && statusData?.videoUrl) {
-            resultUrls.push(statusData.videoUrl);
-            if (statusData?.audioUrl) setAudioTrackUrl(statusData.audioUrl);
-            jobCompleted = true;
-          } else if (statusData?.status === "FAILED") {
-            throw new Error(statusData.error || "Video generation failed");
+            continue;
           }
-        }
-        
-        if (!jobCompleted) {
-          throw new Error("Video generation timed out after 6 minutes.");
+
+          // Phase 2: Poll check-video-status
+          if (varsToGen.length === 1) {
+            const providerLabel = submitData?.provider === "wanx" ? "Wanx" : submitData?.provider === "veo" ? "Veo" : "Kling";
+            toast({ title: "🎬 Video job submitted!", description: `${providerLabel} is generating your video. Polling for result...` });
+          }
+
+          const { requestId, statusUrl: jobStatusUrl, responseUrl: jobResponseUrl, provider: jobProvider } = submitData;
+          let pollAttempt = 0;
+          const MAX_POLLS = 90;
+          const POLL_INTERVAL_MS = 4000;
+          let jobCompleted = false;
+
+          while (pollAttempt < MAX_POLLS && !jobCompleted) {
+            pollAttempt++;
+            await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
+            setVideoProgress(Math.min(90, 30 + Math.floor((pollAttempt / MAX_POLLS) * 60)));
+
+            const { data: statusData, error: statusError } = await supabase.functions.invoke("ugc-generate", {
+              body: {
+                action: "check-video-status",
+                provider: jobProvider,
+                requestId,
+                statusUrl: jobStatusUrl,
+                responseUrl: jobResponseUrl,
+                masterFrameUrl: submitData.masterFrameUrl,
+                productName: selectedProd.name,
+                voiceId: body.voiceId,
+                musicPrompt: scriptData?.musicPrompt || body.musicPrompt,
+                scriptText: scriptData?.lipSyncScript || script,
+                setting: avatarSetting,
+              }
+            });
+
+            if (statusError) continue;
+            if (statusData?.error) throw new Error(statusData.error);
+
+            if (statusData?.status === "COMPLETED" && statusData?.videoUrl) {
+              completedItems.push({ url: statusData.videoUrl, colorLabel });
+              if (statusData?.audioUrl) setAudioTrackUrl(statusData.audioUrl);
+              jobCompleted = true;
+            } else if (statusData?.status === "FAILED") {
+              throw new Error(statusData.error || "Video generation failed");
+            }
+          }
+
+          if (!jobCompleted) {
+            throw new Error("Video generation timed out after 6 minutes.");
+          }
+        } catch (variantErr: any) {
+          failedErrors.push(`${colorLabel || `Variation ${idx + 1}`}: ${variantErr?.message || variantErr}`);
+          console.error(`UGC video error for ${colorLabel || idx + 1}:`, variantErr);
         }
       }
-      
+
+      const resultUrls = completedItems.map((c) => c.url);
+      if (resultUrls.length === 0) {
+        throw new Error(failedErrors[0] || "Video generation failed");
+      }
+
       setVideoProgress(100);
       setStep(4);
-      if (resultUrls.length > 0) {
-        setVideoUrl(resultUrls[0]);
-        setMultipleVideoUrls(resultUrls);
+      setVideoUrl(resultUrls[0]);
+      setMultipleVideoUrls(resultUrls);
 
-        // Graceful persistence to database content table
-        try {
-          const insertPayloads = resultUrls.map((url, idx) => ({
-            type: "ugc",
-            title: `UGC Video — ${selectedProd?.name || "Product"}${resultUrls.length > 1 ? ` (${idx + 1}/${resultUrls.length})` : ""}`,
-            media_url: url,
-            product_id: selectedProduct && !selectedProduct.startsWith("live_") ? selectedProduct : null,
-            status: "published",
-            body: script || null,
-            metadata: {
-              is_ugc_video: true,
-              is_ugc_mode: isUGC,
-              product_name: selectedProd?.name || null,
-              product_category: selectedProd?.category || null,
-              avatar_gender: avatarGender,
-              avatar_ethnicity: avatarEthnicity,
-              avatar_setting: avatarSetting,
-              fidelity_score: videoFidelityScore,
-              avatar_url: currentAvatar || null,
-              generated_at: new Date().toISOString(),
-            },
-          }));
+      // Graceful persistence to database content table
+      try {
+        const insertPayloads = completedItems.map((item, idx) => ({
+          type: "ugc",
+          title: `UGC Video — ${selectedProd?.name || "Product"}${item.colorLabel ? ` (${item.colorLabel})` : completedItems.length > 1 ? ` (${idx + 1}/${completedItems.length})` : ""}`,
+          media_url: item.url,
+          product_id: selectedProduct && !selectedProduct.startsWith("live_") ? selectedProduct : null,
+          status: "published",
+          body: script || null,
+          metadata: {
+            is_ugc_video: true,
+            is_ugc_mode: isUGC,
+            product_name: selectedProd?.name || null,
+            product_category: selectedProd?.category || null,
+            variant_color: item.colorLabel || null,
+            avatar_gender: avatarGender,
+            avatar_ethnicity: avatarEthnicity,
+            avatar_setting: avatarSetting,
+            fidelity_score: videoFidelityScore,
+            avatar_url: currentAvatar || null,
+            generated_at: new Date().toISOString(),
+          },
+        }));
 
-          await supabase.from("content").insert(insertPayloads);
-          queryClient.invalidateQueries({ queryKey: UGC_GALLERY_QUERY_KEY });
-        } catch (persistErr) {
-          console.warn("Could not persist generated UGC video to database content table:", persistErr);
-        }
+        await supabase.from("content").insert(insertPayloads);
+        queryClient.invalidateQueries({ queryKey: UGC_GALLERY_QUERY_KEY });
+      } catch (persistErr) {
+        console.warn("Could not persist generated UGC video to database content table:", persistErr);
+      }
 
+      if (failedErrors.length > 0) {
+        toast({
+          title: `🎬 ${resultUrls.length}/${varsToGen.length} UGC Video(s) Created`,
+          description: `Some variations failed: ${failedErrors[0]}`,
+          variant: "destructive",
+        });
+      } else {
         toast({ title: `🎬 ${resultUrls.length} UGC Video(s) Created!`, description: "Your videos are ready to download." });
       }
     } catch (err: any) {
@@ -1308,8 +1416,13 @@ function UGCStudio() {
 
               <VendorProductPicker
                 selectedId={selectedProduct}
-                onSelect={(id, product) => {
-                  setSelectedProduct(id === "none" ? "" : id);
+                onSelect={(id) => {
+                  const nextId = id === "none" ? "" : id;
+                  if (nextId !== selectedProduct) {
+                    setSelectedVariations([]);
+                    setAvatarProductMatchKey("");
+                  }
+                  setSelectedProduct(nextId);
                 }}
                 label="Lock Product for UGC Video"
                 placeholder="Click to browse & select a product..."
@@ -1998,6 +2111,7 @@ function InfluencerManager() {
   const [sceneType, setSceneType] = useState("fsc_signature");
   const [generating, setGenerating] = useState(false);
   const [generationStep, setGenerationStep] = useState(0);
+  const [variantProgress, setVariantProgress] = useState<{ current: number; total: number; label: string } | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   // Influencer management state
   const [viewInfluencer, setViewInfluencer] = useState<any>(null);
@@ -2151,97 +2265,123 @@ function InfluencerManager() {
     }
     setGenerating(true);
     setGenerationStep(1); // Identity Lock
+    setVariantProgress(null);
 
     try {
       // Step 1: Identity Lock (Simulated)
-      await new Promise(r => setTimeout(r, 1500));
+      await new Promise(r => setTimeout(r, 800));
       setGenerationStep(2); // Product Lock
 
       // Step 2: Product Lock (Simulated)
-      await new Promise(r => setTimeout(r, 2000));
+      await new Promise(r => setTimeout(r, 800));
       setGenerationStep(3); // Styling Engine
 
       // Step 3: Styling Engine (Simulated)
-      await new Promise(r => setTimeout(r, 1500));
+      await new Promise(r => setTimeout(r, 600));
       setGenerationStep(4); // Rendering Campaign
 
-      // Handle composite/grid products by generating separately for each selected variant
-      const variantsToGenerate = selectedVariations.length > 0 
-        ? selectedVariations 
-        : [{ url: selectedProd.images?.[0] }];
+      // Process ALL selected colour variations (or fallback to all catalogue product images / declared colours)
+      const variantsToGenerate = selectedVariations.length > 0
+        ? selectedVariations
+        : buildProductVariationFallbacks(selectedProd);
+      if (variantsToGenerate.length === 0) {
+        throw new Error("Selected product has no valid image URL.");
+      }
 
-      // Track last successful response outside the loop to avoid scoping issues
       let lastData: any = null;
+      let succeededCount = 0;
+      const failedLabels: string[] = [];
+      let lastErrorMessage = "";
 
       for (let i = 0; i < variantsToGenerate.length; i++) {
         const variant = variantsToGenerate[i];
         const variantUrl = variant.url;
-        
-        // Pass the variant image specifically for this generation
-        // Prefix ID with live_ to bypass inventory cache in ugc-generate and enforce variant image
-        const modifiedProd = { ...selectedProd, id: `live_${selectedProd.id}`, images: [variantUrl] };
+        const colorLabel = variant.details?.primaryColor || variant.details?.name || `Variant ${i + 1}`;
+        setVariantProgress({ current: i + 1, total: variantsToGenerate.length, label: colorLabel });
 
-        const { data, error } = await supabase.functions.invoke("ugc-generate", {
-          body: {
-            action: "generate-campaign-shot",
-            influencer: selectedInfluencer,
-            product: modifiedProd,
-            productImageUrl: variantUrl,
-            style: styleMode,
-            scene: sceneType,
-            variantDetails: variant.details,
-            brandLogoUrl: window.location.origin + "/forgiven.png"
-          }
-        });
+        try {
+          // Prefix ID with live_ to bypass stale product cache and enforce this exact colour variant image/details
+          const modifiedProd = { ...selectedProd, id: `live_${selectedProd.id}`, images: [variantUrl] };
 
+          const { data, error } = await supabase.functions.invoke("ugc-generate", {
+            body: {
+              action: "generate-campaign-shot",
+              influencer: selectedInfluencer,
+              product: modifiedProd,
+              productImageUrl: variantUrl,
+              style: styleMode,
+              scene: sceneType,
+              variantDetails: variant.details,
+              brandLogoUrl: window.location.origin + "/forgiven.png",
+            },
+          });
 
-        if (error || data?.error) throw await extractEdgeFunctionError(error, data);
+          if (error || data?.error) throw await extractEdgeFunctionError(error, data);
 
-        lastData = data;
+          lastData = data;
+          const variantTitleSuffix = variantsToGenerate.length > 1 ? ` (${colorLabel})` : "";
+          const fullProductUrl = selectedProd?.images?.[0] || variantUrl || null;
+          const variantProductUrl = variantUrl || null;
+          const { error: insertError } = await supabase.from("content").insert({
+            type: "ai_visual",
+            title: `${selectedInfluencer.name} x ${selectedProd.name} Campaign${variantTitleSuffix}`,
+            body: `Campaign Visual: ${styleMode.replace("_", " ")} styling in ${sceneType.replace("_", " ")} scene.${variantsToGenerate.length > 1 ? ` Colour: ${colorLabel}.` : ""}`,
+            media_url: data.imageUrl,
+            product_id: selectedProduct,
+            metadata: {
+              influencer_id: selectedInfluencer.id,
+              style: styleMode,
+              scene: sceneType,
+              campaign_ready: true,
+              is_variant: variantsToGenerate.length > 1,
+              variant_color: colorLabel,
+              full_product_url: fullProductUrl,
+              variant_product_url: variantProductUrl,
+              variant_details: variant.details || null,
+              original_product_url: variantProductUrl || fullProductUrl,
+            } as any,
+          });
 
-        // Save to content gallery
-        const variantTitleSuffix = variantsToGenerate.length > 1 ? ` (Variant ${i + 1})` : "";
-        const fullProductUrl = selectedProd?.images?.[0] || null;
-        const variantProductUrl = variantUrl || null;
-        const { error: insertError } = await supabase.from("content").insert({
-          type: "ai_visual",
-          title: `${selectedInfluencer.name} x ${selectedProd.name} Campaign${variantTitleSuffix}`,
-          body: `Campaign Visual: ${styleMode.replace("_", " ")} styling in ${sceneType.replace("_", " ")} scene.`,
-          media_url: data.imageUrl,
-          product_id: selectedProduct,
-          metadata: {
-            influencer_id: selectedInfluencer.id,
-            style: styleMode,
-            scene: sceneType,
-            campaign_ready: true,
-            is_variant: variantsToGenerate.length > 1,
-            full_product_url: fullProductUrl,
-            variant_product_url: variantProductUrl,
-            variant_details: variant.details || null,
-            original_product_url: fullProductUrl || variantProductUrl
-          } as any
-        });
+          if (insertError) throw insertError;
+          succeededCount++;
+          // Refresh gallery incrementally so each rendered colour appears right away
+          await refetchVisuals();
+        } catch (variantErr: any) {
+          lastErrorMessage = variantErr?.message || String(variantErr);
+          failedLabels.push(`${colorLabel}: ${lastErrorMessage}`);
+          console.error(`Campaign variation generation failed (${colorLabel}):`, variantErr);
+        }
+      }
 
-        if (insertError) throw insertError;
+      if (succeededCount === 0) {
+        throw new Error(lastErrorMessage || "All colour variations failed to generate");
       }
 
       if (lastData?.fidelityScore !== undefined) setCampaignFidelityScore(lastData.fidelityScore);
-      await refetchVisuals();
-      // Reset hero compare mode after new generation so user sees the fresh result
       setHeroCompareMode(false);
       const scoreLabel = lastData?.fidelityScore != null ? ` · Fidelity ${Math.round(lastData.fidelityScore * 100)}%` : "";
-      const variantLabel = variantsToGenerate.length > 1 ? ` ${variantsToGenerate.length} variants generated.` : "";
-      toast({ title: "Campaign visual generated! 📸", description: `Garment & identity preserved${scoreLabel}.${variantLabel}` });
+
+      if (failedLabels.length > 0) {
+        toast({
+          title: `Generated ${succeededCount}/${variantsToGenerate.length} colour variations`,
+          description: `${failedLabels.length} failed (${failedLabels[0]})`,
+          variant: "destructive",
+        });
+      } else {
+        const variantLabel = variantsToGenerate.length > 1 ? ` ${succeededCount} colour variations generated.` : "";
+        toast({ title: "Campaign visual generated! 📸", description: `Garment & identity preserved${scoreLabel}.${variantLabel}` });
+      }
     } catch (err: any) {
       console.error("Generation error:", err);
-      toast({ 
-        title: "Generation failed", 
-        description: err.message || "An error occurred during generation", 
-        variant: "destructive" 
+      toast({
+        title: "Generation failed",
+        description: err.message || "An error occurred during generation",
+        variant: "destructive",
       });
     } finally {
       setGenerating(false);
       setGenerationStep(0);
+      setVariantProgress(null);
     }
   };
 
@@ -2618,7 +2758,13 @@ function InfluencerManager() {
             </h3>
             <VendorProductPicker
               selectedId={selectedProduct}
-              onSelect={(id) => setSelectedProduct(id === "none" ? "" : id)}
+              onSelect={(id) => {
+                const nextId = id === "none" ? "" : id;
+                if (nextId !== selectedProduct) {
+                  setSelectedVariations([]);
+                }
+                setSelectedProduct(nextId);
+              }}
               label="Select Product to Wear"
               placeholder="Select product to wear..."
             />
@@ -2699,15 +2845,37 @@ function InfluencerManager() {
           {generating && (
             <div className="space-y-3 pt-2">
               <div className="flex justify-between text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
-                <span>{generationStep === 1 ? "Model DNA & Vector Lock" : generationStep === 2 ? "Product Sync & Material Physics" : generationStep === 3 ? "Photography Simulation" : "Quality Audit & Brand Composite"}</span>
-                <span>{generationStep * 25}%</span>
+                <span>
+                  {variantProgress
+                    ? `Rendering ${variantProgress.current}/${variantProgress.total}: ${variantProgress.label}`
+                    : generationStep === 1
+                      ? "Model DNA & Vector Lock"
+                      : generationStep === 2
+                        ? "Product Sync & Material Physics"
+                        : generationStep === 3
+                          ? "Photography Simulation"
+                          : "Quality Audit & Brand Composite"}
+                </span>
+                <span>
+                  {variantProgress
+                    ? `${Math.round((variantProgress.current / variantProgress.total) * 100)}%`
+                    : `${generationStep * 25}%`}
+                </span>
               </div>
-              <Progress value={generationStep * 25} className="h-1.5" />
+              <Progress
+                value={variantProgress ? (variantProgress.current / variantProgress.total) * 100 : generationStep * 25}
+                className="h-1.5"
+              />
               <p className="text-[9px] text-muted-foreground animate-pulse text-center italic font-body">
-                {generationStep === 1 && "Verifying model identity feature vectors & ethnicity integrity..."}
-                {generationStep === 2 && `Extracting Product DNA & locking ${selectedProd?.name || "garment"} fabric physics...`}
-                {generationStep === 3 && `Simulating commercial studio photoshoot in ${sceneType.replace("_", " ")}...`}
-                {generationStep === 4 && "Running 9 specialized quality validators & compositing official brand logo..."}
+                {variantProgress
+                  ? `Dressing ${selectedInfluencer?.name || "model"} in ${variantProgress.label} (${variantProgress.current} of ${variantProgress.total})...`
+                  : generationStep === 1
+                    ? "Verifying model identity feature vectors & ethnicity integrity..."
+                    : generationStep === 2
+                      ? `Extracting Product DNA & locking ${selectedProd?.name || "garment"} fabric physics...`
+                      : generationStep === 3
+                        ? `Simulating commercial studio photoshoot in ${sceneType.replace("_", " ")}...`
+                        : "Running quality validators & compositing official brand studio..."}
               </p>
             </div>
           )}

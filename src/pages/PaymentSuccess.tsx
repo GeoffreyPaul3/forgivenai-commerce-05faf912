@@ -171,7 +171,7 @@ export default function PaymentSuccess() {
 
   const body =
     state === "loading"
-      ? "Please wait while we confirm your payment with OneKhusa. This may take a few seconds…"
+      ? "Please wait while we confirm your payment. This may take a few seconds…"
       : state === "success"
       ? `Your payment has been confirmed and your order is now being processed.${
           orderDetails.customer ? ` Thank you, ${orderDetails.customer}!` : ""

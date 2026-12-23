@@ -175,7 +175,8 @@ export function resolveProductRule(category: string = "apparel"): ProductRule {
  */
 export const PRODUCT_STUDIO_CATEGORIES = new Set([
   "handbag", "bag", "purse", "tote", "clutch", "satchel",
-  "shoes", "shoe", "heels", "heel", "sneakers", "sneaker",
+  "shoes", "shoe", "heels", "heel", "sneakers", "sneaker", "ballerina", "flat", "flats",
+  "slipper", "slippers", "mule", "pump", "pumps",
   "footwear", "boots", "boot", "loafer", "sandal", "sandals",
   "watch", "watches", "timepiece",
   "jewelry", "jewellery", "necklace", "ring", "rings",
@@ -199,8 +200,9 @@ export function isProductStudioCategory(category: string = ""): boolean {
 
   // Explicit fashion/wearable keywords always bypass Product Studio Mode
   const wearableKeywords = [
-    "apparel", "clothing", "garment", "fashion", "dress", "suit",
-    "shirt", "blouse", "top", "trousers", "pants", "skirt", "shorts",
+    "apparel", "clothing", "garment", "fashion", "dress", "suit", "two piece", "two-piece", "2-piece",
+    "co-ord", "coord", "jumpsuit", "romper", "blazer", "gown", "cardigan", "knitwear",
+    "shirt", "blouse", "top", "trouser", "trousers", "pants", "skirt", "shorts",
     "jacket", "coat", "hoodie", "sweater", "jumper", "vest", "lingerie",
     "swimwear", "sportswear", "activewear", "uniform",
   ];

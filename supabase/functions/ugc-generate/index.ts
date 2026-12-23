@@ -1402,27 +1402,51 @@ async function callPhottaAI(apiKey: string, productImageUrl: string, productType
   throw new Error("Photta generation timed out");
 }
 
-async function callFalVTON(apiKey: string, endpoint: string, humanUrl: string, garmentUrl: string, description: string) {
-  console.log(`Calling Fal.ai VTON engine: ${endpoint}...`);
+function resolveFashnCategory(category = "", garmentDetails = ""): "tops" | "bottoms" | "one-pieces" | "auto" {
+  const txt = `${category} ${garmentDetails}`.toLowerCase();
+  if (/\b(dress|jumpsuit|romper|suit|two[\s-]?piece|2[\s-]?piece|co[\s-]?ord|gown|overall|bodysuit|playsuit)\b/.test(txt)) {
+    return "one-pieces";
+  }
+  if (/\b(trouser|trousers|pants|jeans|skirt|shorts|legging|bottom)\b/.test(txt)) {
+    return "bottoms";
+  }
+  if (/\b(shirt|blouse|top|jacket|blazer|coat|sweater|hoodie|cardigan|vest|waistcoat|tee|t-shirt)\b/.test(txt)) {
+    return "tops";
+  }
+  return "auto";
+}
+
+async function callFalVTON(apiKey: string, endpoint: string, humanUrl: string, garmentUrl: string, description: string, category = "auto") {
+  console.log(`Calling Fal.ai VTON engine: ${endpoint} (category=${category})...`);
+  const fashnCat = resolveFashnCategory(category, description);
+  const isFashn = endpoint.includes("fashn");
+  const payload = isFashn
+    ? {
+        model_image: humanUrl,
+        garment_image: garmentUrl,
+        category: fashnCat,
+        mode: "quality",
+        garment_photo_type: "auto",
+        moderation_level: "permissive",
+        num_samples: 1,
+      }
+    : {
+        human_image_url: humanUrl,
+        garment_image_url: garmentUrl,
+        description,
+      };
+
   const res = await fetch(`https://queue.fal.run/${endpoint}`, {
     method: "POST",
     headers: { "Authorization": `Key ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      human_image_url: humanUrl,
-      garment_image_url: garmentUrl,
-      person_image_url: humanUrl,
-      cloth_image_url: garmentUrl,
-      description: description,
-      category: "overall",
-      num_inference_steps: 40,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!res.ok) {
     const errText = await res.text();
     console.error(`Fal.ai ${endpoint} submission error: ${res.status} ${errText}`);
     // Propagate balance exhaustion immediately so all fal engines are skipped
-    if (res.status === 403 && errText.includes("Exhausted balance")) {
+    if ((res.status === 403 || res.status === 402) && (errText.includes("Exhausted balance") || errText.includes("User is locked"))) {
       throw new Error(`FAL_BALANCE_EXHAUSTED: ${errText}`);
     }
     throw new Error(`Fal.ai ${endpoint} error: ${errText}`);
@@ -1430,7 +1454,7 @@ async function callFalVTON(apiKey: string, endpoint: string, humanUrl: string, g
 
   const { request_id } = await res.json();
   let attempts = 0;
-  while (attempts < 90) {
+  while (attempts < 45) {
     attempts++;
     const statusRes = await fetch(`https://queue.fal.run/${endpoint}/requests/${request_id}`, {
       headers: { "Authorization": `Key ${apiKey}` }
@@ -1452,9 +1476,10 @@ async function callFalVTON(apiKey: string, endpoint: string, humanUrl: string, g
   throw new Error(`Fal.ai ${endpoint} timeout`);
 }
 
-async function callFalAI(apiKey: string, humanUrl: string, garmentUrl: string, description: string) {
-  // Try VTON models in order of quality: FASHN v1.6 > Kolors v1.5 > Kolors legacy
+async function callFalAI(apiKey: string, humanUrl: string, garmentUrl: string, description: string, category = "auto") {
+  // Try VTON models in order of quality: FASHN v1.6 > FASHN > Kolors v1.5 > Kolors legacy
   const engines = [
+    "fal-ai/fashn/tryon/v1.6",
     "fal-ai/fashn/tryon",
     "fal-ai/kling/v1-5/kolors-virtual-try-on",
     "fal-ai/kolors-virtual-try-on",
@@ -1463,13 +1488,12 @@ async function callFalAI(apiKey: string, humanUrl: string, garmentUrl: string, d
   for (const engine of engines) {
     try {
       console.log(`Attempting VTON engine: ${engine}`);
-      const result = await callFalVTON(apiKey, engine, humanUrl, garmentUrl, description);
+      const result = await callFalVTON(apiKey, engine, humanUrl, garmentUrl, description, category);
       console.log(`✅ VTON SUCCESS with ${engine}`);
       return result;
     } catch (e: any) {
       const msg = (e as Error).message || "";
       console.warn(`❌ VTON engine ${engine} failed:`, msg);
-      // If balance is exhausted, abort immediately — no point trying other fal engines
       if (msg.startsWith("FAL_BALANCE_EXHAUSTED")) throw e;
       continue;
     }
@@ -1507,28 +1531,28 @@ async function submitVideoJobAsync(
   gender?: string,
   scriptText = "",
   durationSec = 5
-): Promise<{ provider: "kling" | "veo" | "wanx"; requestId: string; statusUrl?: string; responseUrl?: string }> {
+): Promise<{ provider: "kling" | "veo" | "wanx"; requestId: string; statusUrl?: string; responseUrl?: string; model?: string }> {
   const subjectLabel = (gender || "").toLowerCase() === "male"
     ? "The man naturally:"
     : (gender || "").toLowerCase() === "female"
     ? "The woman naturally:"
     : "The model naturally:";
 
-  // 1. Try Fal.ai Kling 3.0 Pro (submit only — no blocking poll loop inside Edge Function)
+  // 1. Try Fal.ai Kling 3.0 Pro (submit only — uses official start_image_url + string duration schema)
   if (keys.falKey) {
     try {
       const endpoint = "fal-ai/kling-video/v3/pro/image-to-video";
+      const klingDuration = durationSec >= 8 ? "10" : "5";
       const res = await fetch(`https://queue.fal.run/${endpoint}`, {
         method: "POST",
         headers: { "Authorization": `Key ${keys.falKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          image_url: imageUrl,
-          prompt: `Generate realistic TikTok-style influencer motion.\n\n${subjectLabel}\n- blinks\n- breathes\n- adjusts outfit\n- shifts posture\n- smiles subtly\n- walks naturally\n- touches product naturally\n\nMaintain:\n- exact face\n- exact clothing\n- exact product details\n\nThe video must feel like: real iPhone creator footage. (${prompt})`,
-          negative_prompt: "slideshow, static, still image, blurry, distorted face, unnatural movement, warping, low resolution, jumping frames, generic background, robotic, zoom, pan, mutated hands, broken fingers, extra limbs, bad anatomy",
+          start_image_url: imageUrl,
+          prompt: `Realistic vertical TikTok creator fashion showcase. ${subjectLabel} blinks, breathes, walks gracefully, adjusts garment, smiles subtly. Keep exact face, exact clothing cut, collar, buttons, and colour locked. (${prompt})`.slice(0, 900),
+          negative_prompt: "slideshow, static, still image, blurry, distorted face, unnatural movement, warping, low resolution, jumping frames, robotic, mutated hands, broken fingers, extra limbs, bad anatomy, changing garment colour",
           aspect_ratio: "9:16",
-          duration: Math.min(15, Math.max(5, durationSec)),
-          motion_score: 10,
-          camera_motion: "handheld",
+          duration: klingDuration,
+          generate_audio: false,
           cfg_scale: 0.5,
         }),
       });
@@ -1550,17 +1574,18 @@ async function submitVideoJobAsync(
       console.warn("[submitVideoJobAsync] Kling submit error:", e);
     }
 
-    // 2. Fallback: Fal.ai Veo 3.1 Lite (submit only)
+    // 2. Fallback: Fal.ai Veo 3.1 (supported duration enum: "4s" | "6s" | "8s")
     try {
       const endpoint = "fal-ai/veo3.1/image-to-video";
+      const veoDuration = durationSec >= 7 ? "8s" : durationSec >= 5 ? "6s" : "4s";
       const res = await fetch(`https://queue.fal.run/${endpoint}`, {
         method: "POST",
         headers: { "Authorization": `Key ${keys.falKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: `Cinematic UGC performance: ${prompt}. Natural human motion, walking, smiling, 4k high fidelity.`,
+          prompt: `Cinematic vertical UGC performance: ${prompt}. Natural human motion, walking, smiling, keep garment shape and colour locked.`.slice(0, 900),
           image_url: imageUrl,
           aspect_ratio: "9:16",
-          duration: "10s",
+          duration: veoDuration,
         }),
       });
       if (res.ok) {
@@ -1582,37 +1607,58 @@ async function submitVideoJobAsync(
     }
   }
 
-  // 3. Fallback: DashScope Wanx Video (submit only)
+  // 3. Fallback: DashScope Wanx Video (ranked model list, sanitized <= 750 char prompt)
   if (keys.qwenKey) {
-    const dialogueSection = scriptText.trim()
-      ? `\n\nLIPSYNC DIRECTION:\nThe model is speaking directly to camera. Dialogue: "${scriptText.trim()}"\nPerform natural conversational facial expressions and realistic mouth movement.`
-      : `\n\nThe model performs silently — fully focused on professional fashion showcase movement.`;
-    const res = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", {
-      method: "POST",
-      headers: { ...aiHeaders(keys.qwenKey), "X-DashScope-Async": "enable" },
-      body: JSON.stringify({
-        model: "wan2.1-i2v-turbo",
-        input: {
-          img_url: imageUrl,
-          prompt: `PROFESSIONAL FASHION VIDEO — FSC BRAND CAMPAIGN:\n${prompt}${dialogueSection}`,
-        },
-        parameters: {
-          duration: Math.min(5, Math.max(3, durationSec)),
-          size: "720*1280",
-        },
-      }),
-    });
-    if (res.ok) {
-      const taskData = await res.json();
-      const taskId = taskData.output?.task_id;
-      if (taskId) {
-        return { provider: "wanx", requestId: taskId };
+    const cleanScript = scriptText
+      .replace(/#+\s*/g, "")
+      .replace(/[*_`]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 220);
+    const dialogueSection = cleanScript
+      ? ` The model speaks naturally to camera ("${cleanScript}") with subtle conversational expression while showcasing the exact garment without morphing.`
+      : ` The model performs graceful runway poise silently, showcasing the exact garment cut and colour.`;
+    const wanPrompt = `Fashion UGC video: ${prompt.replace(/\s+/g, " ").trim()}.${dialogueSection}`
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 750);
+
+    const wanModels = ["wan2.6-i2v", "wan2.5-i2v-preview", "wan2.2-i2v-plus", "wan2.1-i2v-turbo"];
+    let lastWanErr = "";
+    for (const model of wanModels) {
+      try {
+        const res = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", {
+          method: "POST",
+          headers: { ...aiHeaders(keys.qwenKey), "X-DashScope-Async": "enable" },
+          body: JSON.stringify({
+            model,
+            input: {
+              img_url: imageUrl,
+              prompt: wanPrompt,
+            },
+            parameters: {
+              duration: 5,
+              size: "720*1280",
+            },
+          }),
+        });
+        if (res.ok) {
+          const taskData = await res.json();
+          const taskId = taskData.output?.task_id;
+          if (taskId) {
+            console.log(`[submitVideoJobAsync] Wanx video queued via ${model}: taskId=${taskId}`);
+            return { provider: "wanx", requestId: taskId, model };
+          }
+        } else {
+          lastWanErr = await res.text().catch(() => `HTTP ${res.status}`);
+          console.warn(`[submitVideoJobAsync] Wanx ${model} failed (${res.status}): ${lastWanErr.slice(0, 200)}`);
+        }
+      } catch (wanErr: any) {
+        lastWanErr = wanErr?.message || String(wanErr);
+        console.warn(`[submitVideoJobAsync] Wanx ${model} threw:`, lastWanErr);
       }
-    } else {
-      const errText = await res.text().catch(() => "");
-      console.error(`[submitVideoJobAsync] Wanx submit failed (${res.status}):`, errText);
-      throw new Error(`Wanx video submission failed (${res.status}): ${errText.slice(0, 200)}`);
     }
+    throw new Error(`Wanx video submission failed across all models: ${lastWanErr.slice(0, 200)}`);
   }
 
   throw new Error("All video generation engines failed to accept the job.");
@@ -2059,68 +2105,113 @@ async function analyzeProductReference(apiKey: string, imageUrl: string, categor
   finish: string;
   hardwareColor: string;
   brandingNotes: string;
+  topPiece: string;
+  bottomPiece: string;
+  distinctiveDetails: string;
 }> {
-  console.log(`🔍 [Product Intelligence 2.0] Analyzing product reference via Qwen-VL for category: "${category}"...`);
+  console.log(`🔍 [Product Intelligence 2.1] Analyzing product reference via Qwen-VL for category: "${category}"...`);
   try {
     const res = await callQwenMultimodalVL(apiKey, [
       { image: imageUrl },
-      { text: `You are an enterprise fashion product analyst and garment construction specialist. Analyze this product image with 100% exact precision:
+      { text: `You are an enterprise fashion product analyst and garment/product construction specialist. Analyze this product photo with 100% literal accuracy so an AI photographer preserves EVERY structural feature without invention or drift:
 
-1. DOMINANT COLOR & HUE: State exact shade (e.g. 'Powder Light Blue (#B0E0E6)', 'Royal Blue', 'Deep Purple (#6B3074)', 'Olive Green')
-2. TOP GARMENT CUT & DETAILS: Be 100% explicit! Is it a 'Long-sleeve collared shirt with front button placket and dual flap chest pockets', 'Double-breasted blazer with wide lapels', 'Single-breasted suit jacket', 'Crop blouse', 'V-neck top', etc. State explicitly whether it has CHEST FLAP POCKETS, FRONT BUTTONS, or BLAZER LAPELS!
-3. BOTTOM GARMENT SILHOUETTE: State explicitly: 'Matching straight-leg trousers with gold waist buttons', 'Long A-line skirt', 'Midi skirt', 'Shorts', etc. (PANTS vs SKIRT vs DRESS).
-4. BUTTONS & HARDWARE: 'Gold buttons down front center placket and waist', 'Silver zipper', 'None'
-5. FABRIC & FINISH: 'Light blue denim/cotton', 'High-gloss satin', 'Crepe fabric'
+1. Color: exact dominant colour shade (e.g., 'Powder Light Blue', 'Burgundy Wine', 'Jet Black', 'Cognac Rust')
+2. Secondary: secondary accent colour or trim ('none' if solid)
+3. Undertones: warm / cool / neutral
+4. Top Piece: EXACT neckline/collar/lapel, sleeve style & length, front closure (e.g., 'double-breasted button front', 'hidden zip', 'collared button-down with two chest flap pockets', 'sleeveless asymmetric vest', 'one-piece dress', or 'N/A' for footwear/bags)
+5. Bottom Piece: EXACT bottom silhouette if apparel ('wide-leg pleated trousers', 'straight-leg pants', 'flared mini skirt', 'A-line midi skirt', 'bodycon maxi dress', or 'N/A')
+6. Material: exact visible textile or leather ('structured suiting crepe', 'patent gloss leather', 'ribbed knit', 'denim', 'satin')
+7. Finish: matte / satin / glossy / textured
+8. Hardware: exact buttons, buckles, zippers, eyelets, belt, or clasps with colour & count (e.g., '2 gold waist buttons, 2 chest flap pockets', 'silver buckle strap', or 'none')
+9. Branding: visible logo or pattern placement ('none' if clean)
+10. Distinctive Details: cutouts, backless design, asymmetrical hem, pleats, ruffles, contrast stitching, quilted panels, sole thickness, toe shape (pointed/square/round)
 
-Return ONLY in this format:
-Color: [Dominant Color], Top Piece: [Top Garment Cut & Details], Bottom Piece: [Bottom Silhouette], Material: [Material], Hardware: [Hardware]` }
+Return ONLY one line per field in this exact format:
+Color: ...
+Secondary: ...
+Undertones: ...
+Top Piece: ...
+Bottom Piece: ...
+Material: ...
+Finish: ...
+Hardware: ...
+Branding: ...
+Distinctive Details: ...` }
     ]);
     if (!res || !res.ok) {
-      console.warn(`[Product Intelligence] Qwen VL returned ${res.status}, using fallback`);
+      console.warn(`[Product Intelligence] Qwen VL returned ${res?.status}, using fallback`);
       return {
-        rawDetails: "Color: original, Material: unknown",
+        rawDetails: "Color: original, Material: fabric",
         dominantColor: "original",
         secondaryColor: "none",
         undertones: "neutral",
         material: "fabric",
-        finish: "diffuse",
+        finish: "matte",
         hardwareColor: "none",
-        brandingNotes: "original"
+        brandingNotes: "none",
+        topPiece: "",
+        bottomPiece: "",
+        distinctiveDetails: "",
       };
     }
     const data = await res.json();
-    const content = data.output?.choices?.[0]?.message?.content?.[0]?.text || "Color: original, Material: unknown";
-    console.log(`✅ [Product Intelligence 2.0] Vision Analysis Result: ${content}`);
-    
-    const domMatch = content.match(/Color:\s*([^,\n]+)/i);
-    const secMatch = content.match(/Secondary:\s*([^,\n]+)/i);
-    const undMatch = content.match(/Undertones:\s*([^,\n]+)/i);
-    const matMatch = content.match(/Material:\s*([^,\n]+)/i);
-    const finMatch = content.match(/Finish:\s*([^,\n]+)/i);
-    const hwdMatch = content.match(/Hardware:\s*([^,\n]+)/i);
-    const brdMatch = content.match(/Branding:\s*([^,\n]+)/i);
+    const content = data.output?.choices?.[0]?.message?.content?.[0]?.text || "Color: original, Material: fabric";
+    console.log(`✅ [Product Intelligence 2.1] Vision Analysis Result:\n${content}`);
+
+    const extractField = (label: string, fallback = "") => {
+      const rx = new RegExp(`${label}:\\s*([^\\n]+)`, "i");
+      const m = content.match(rx);
+      return m ? m[1].trim() : fallback;
+    };
+
+    const dominantColor = extractField("Color", "original");
+    const secondaryColor = extractField("Secondary", "none");
+    const undertones = extractField("Undertones", "neutral");
+    const topPiece = extractField("Top Piece", "");
+    const bottomPiece = extractField("Bottom Piece", "");
+    const material = extractField("Material", "fabric");
+    const finish = extractField("Finish", "matte");
+    const hardwareColor = extractField("Hardware", "none");
+    const brandingNotes = extractField("Branding", "none");
+    const distinctiveDetails = extractField("Distinctive Details", "");
+
+    const compactSummary = [
+      `Color: ${dominantColor}`,
+      secondaryColor && secondaryColor.toLowerCase() !== "none" ? `Secondary: ${secondaryColor}` : "",
+      topPiece && topPiece !== "N/A" ? `Top Piece: ${topPiece}` : "",
+      bottomPiece && bottomPiece !== "N/A" ? `Bottom Piece: ${bottomPiece}` : "",
+      `Material: ${material} (${finish})`,
+      hardwareColor && hardwareColor.toLowerCase() !== "none" ? `Hardware: ${hardwareColor}` : "",
+      distinctiveDetails && distinctiveDetails.toLowerCase() !== "none" ? `Details: ${distinctiveDetails}` : "",
+    ].filter(Boolean).join(", ");
 
     return {
-      rawDetails: content,
-      dominantColor: domMatch ? domMatch[1].trim() : "original",
-      secondaryColor: secMatch ? secMatch[1].trim() : "none",
-      undertones: undMatch ? undMatch[1].trim() : "neutral",
-      material: matMatch ? matMatch[1].trim() : "fabric",
-      finish: finMatch ? finMatch[1].trim() : "diffuse",
-      hardwareColor: hwdMatch ? hwdMatch[1].trim() : "none",
-      brandingNotes: brdMatch ? brdMatch[1].trim() : "original"
+      rawDetails: compactSummary || content,
+      dominantColor,
+      secondaryColor,
+      undertones,
+      material,
+      finish,
+      hardwareColor,
+      brandingNotes,
+      topPiece,
+      bottomPiece,
+      distinctiveDetails,
     };
   } catch (e) {
     console.warn("[Product Intelligence] Vision analysis failed:", e);
     return {
-      rawDetails: "Color: original, Material: unknown",
+      rawDetails: "Color: original, Material: fabric",
       dominantColor: "original",
       secondaryColor: "none",
       undertones: "neutral",
       material: "fabric",
-      finish: "diffuse",
+      finish: "matte",
       hardwareColor: "none",
-      brandingNotes: "original"
+      brandingNotes: "none",
+      topPiece: "",
+      bottomPiece: "",
+      distinctiveDetails: "",
     };
   }
 }
@@ -2620,8 +2711,9 @@ async function callImageAI(
     }
   }
 
-  // --- Strategy 3: Pure Text-to-image fallback (Modern Multimodal T2I if refs failed, then Legacy Wanx T2I) ---
-  if (hasAnyRefImage) {
+  // --- Strategy 3: Pure Text-to-image fallback ONLY when no product reference image was supplied ---
+  // Never discard a product reference image and hallucinate an arbitrary garment via pure T2I!
+  if (hasAnyRefImage && !productRef) {
     const pureT2ISpecs = [
       { model: "qwen-image-2.0", size: "1024*1536" },
       { model: "wan2.6-t2i", size: "1088*1632" },
@@ -2629,7 +2721,7 @@ async function callImageAI(
     ];
     for (const spec of pureT2ISpecs) {
       try {
-        console.log(`[callImageAI] Multimodal T2I fallback: ${spec.model}...`);
+        console.log(`[callImageAI] Multimodal T2I fallback (no product ref): ${spec.model}...`);
         const res = await fetch(MULTIMODAL_URL, {
           method: "POST",
           headers,
@@ -2655,40 +2747,42 @@ async function callImageAI(
     }
   }
 
-  const t2iModels = ["wan2.5-t2i-preview", "wan2.2-t2i-plus", "wanx2.1-t2i-plus", "wanx2.1-t2i-turbo", "wanx-v1"];
-  const shortPrompt = prompt.replace(/\s+/g, " ").trim().slice(0, 750);
-  for (const model of t2iModels) {
-    try {
-      console.log(`[callImageAI] T2I fallback: ${model}...`);
-      const res = await fetch(WANX_API_URL, {
-        method: "POST",
-        headers: { ...aiHeaders(apiKey), "X-DashScope-Async": "enable" },
-        body: JSON.stringify({
-          model,
-          input: { prompt: shortPrompt },
-          parameters: { size: "720*1280", n: 1, watermark: false }
-        }),
-      });
-      if (!res.ok) {
-        const t = await res.text().catch(() => "");
-        const reason = `${model} (${res.status}): ${t.slice(0, 220)}`;
+  if (!productRef) {
+    const t2iModels = ["wan2.5-t2i-preview", "wan2.2-t2i-plus", "wanx2.1-t2i-plus", "wanx2.1-t2i-turbo", "wanx-v1"];
+    const shortPrompt = prompt.replace(/\s+/g, " ").trim().slice(0, 750);
+    for (const model of t2iModels) {
+      try {
+        console.log(`[callImageAI] T2I fallback (no product ref): ${model}...`);
+        const res = await fetch(WANX_API_URL, {
+          method: "POST",
+          headers: { ...aiHeaders(apiKey), "X-DashScope-Async": "enable" },
+          body: JSON.stringify({
+            model,
+            input: { prompt: shortPrompt },
+            parameters: { size: "720*1280", n: 1, watermark: false }
+          }),
+        });
+        if (!res.ok) {
+          const t = await res.text().catch(() => "");
+          const reason = `${model} (${res.status}): ${t.slice(0, 220)}`;
+          failureReasons.push(reason);
+          console.error(`[callImageAI] T2I ${reason}`);
+          continue;
+        }
+        const taskData = await res.json();
+        const taskId = taskData.output?.task_id;
+        if (!taskId) {
+          failureReasons.push(`${model}: missing task_id`);
+          continue;
+        }
+        const asyncUrl = await pollDashScopeImageTask(taskId, apiKey, model);
+        if (asyncUrl) return asyncUrl;
+        failureReasons.push(`${model}: async task failed`);
+      } catch (e: any) {
+        const reason = `${model} threw: ${e?.message || e}`;
         failureReasons.push(reason);
         console.error(`[callImageAI] T2I ${reason}`);
-        continue;
       }
-      const taskData = await res.json();
-      const taskId = taskData.output?.task_id;
-      if (!taskId) {
-        failureReasons.push(`${model}: missing task_id`);
-        continue;
-      }
-      const asyncUrl = await pollDashScopeImageTask(taskId, apiKey, model);
-      if (asyncUrl) return asyncUrl;
-      failureReasons.push(`${model}: async task failed`);
-    } catch (e: any) {
-      const reason = `${model} threw: ${e?.message || e}`;
-      failureReasons.push(reason);
-      console.error(`[callImageAI] T2I ${reason}`);
     }
   }
 
@@ -2868,26 +2962,32 @@ async function runProductStudioShot(
 
   const primaryProductUrl = productImages[0];
 
-  // 1. Analyze product reference for exact color, material, hardware, texture details
+  // 1. Always analyze product reference via Vision for exact hardware/silhouette/material/detail DNA,
+  //    then merge with locked variant colour override when present so structural features are never lost!
   let productAnalysis: any;
+  let colorOverrideDirective = "";
   try {
-    let rawDetails: string;
-    if (garmentDetailsOverride && garmentDetailsOverride.trim()) {
-      rawDetails = garmentDetailsOverride;
-      console.log(`[Product Studio] Using pre-verified product details (override): ${rawDetails}`);
-    } else {
-      rawDetails = await detectGarmentColor(keys.qwenKey, primaryProductUrl);
-      console.log(`[Product Studio] AI-detected details: ${rawDetails}`);
-    }
+    const analyzed = await analyzeProductReference(keys.qwenKey, primaryProductUrl, normCategory);
+    const hasOverrideColor = garmentDetailsOverride && /Color:\s*([^,\n]+)/i.test(garmentDetailsOverride);
+    const targetColor = hasOverrideColor
+      ? garmentDetailsOverride!.match(/Color:\s*([^,\n]+)/i)![1].trim()
+      : analyzed.dominantColor;
+    const isRecolor = Boolean(garmentDetailsOverride && /RecolorTarget:\s*true/i.test(garmentDetailsOverride));
+    colorOverrideDirective = isRecolor
+      ? `STRICT COLOUR VARIATION RENDERING: Keep 100% of the exact shape, proportions, sole, stitching, hardware, buckle, and material from Reference Image (${analyzed.rawDetails}), and render the main body exclusively in crisp **${targetColor}**!`
+      : "";
     productAnalysis = {
-      dominantColor: rawDetails || "exact product color from reference image",
-      material: "premium commercial product material",
-      finish: "high-end retail finish",
+      dominantColor: targetColor || analyzed.dominantColor || "exact product color from reference image",
+      material: `${analyzed.material} (${analyzed.finish})`.trim() || "premium commercial product material",
+      finish: analyzed.finish || "high-end retail finish",
+      hardwareColor: analyzed.hardwareColor || "none",
+      brandingNotes: [analyzed.brandingNotes, analyzed.distinctiveDetails, colorOverrideDirective].filter(Boolean).join(" | "),
     };
+    console.log(`[Product Studio] Merged Vision + Variant analysis: ${JSON.stringify(productAnalysis)}`);
   } catch (e) {
     console.warn("[Product Studio] Product reference analysis warning, fallback:", e);
     productAnalysis = {
-      dominantColor: "exact product color from reference image",
+      dominantColor: garmentDetailsOverride || "exact product color from reference image",
       material: "commercial product material",
       finish: "retail finish",
     };
@@ -2900,6 +3000,7 @@ async function runProductStudioShot(
     productName,
     sceneType: scene || "studio",
     referenceAnalysis: productAnalysis,
+    failureDirective: colorOverrideDirective || undefined,
   });
 
   console.log(`[Product Studio] Generated prompt (${productPrompt.length} chars)`);
@@ -2930,7 +3031,8 @@ async function runUnifiedVTON(
   brandLogoUrl?: string,
   garmentDetailsOverride?: string,
   complexion?: string,
-  bodyType?: string
+  bodyType?: string,
+  options?: { isVideoMasterFrame?: boolean; targetColorOverride?: string }
 ): Promise<string> {
   const targetEthnicity = ethnicity || "person";
   const targetGender = gender || "female";
@@ -2938,7 +3040,9 @@ async function runUnifiedVTON(
   const normMakeup = normalizeStyleValue(makeup);
   const normComplexion = normalizeStyleValue(complexion);
   const genderGrooming = buildGenderGroomingDirective(targetGender, normHair, normMakeup, !!personImageUrl);
-  console.log(`[Unified VTON] Starting pipeline — category: "${category}", description: "${description}", gender: "${targetGender}", hair: "${normHair || "default"}", makeup: "${normMakeup || "default"}", references count: ${productImages.length}`);
+  const isVideoMasterFrame = options?.isVideoMasterFrame === true;
+  const targetColorOverride = (options?.targetColorOverride || "").trim();
+  console.log(`[Unified VTON] Starting pipeline — category: "${category}", description: "${description}", gender: "${targetGender}", targetColorOverride: "${targetColorOverride || "none"}", isVideoMasterFrame: ${isVideoMasterFrame}, references count: ${productImages.length}`);
 
   if (productImages.length === 0) {
     throw { status: 400, message: "Generation blocked: no product image references provided. Please ensure the product has an image." };
@@ -2946,22 +3050,40 @@ async function runUnifiedVTON(
 
   const primaryProductUrl = productImages[0];
 
-  // 1. Resolve garment details.
-  let garmentDetails: string;
-  if (garmentDetailsOverride && garmentDetailsOverride.trim()) {
-    garmentDetails = garmentDetailsOverride;
-    console.log(`[Unified VTON] Using pre-verified garment details from decompose-image (override): ${garmentDetails}`);
-  } else {
-    garmentDetails = await detectGarmentColor(keys.qwenKey, primaryProductUrl);
-    console.log(`[Unified VTON] AI-detected details: ${garmentDetails}`);
-  }
-  const colorMatch = garmentDetails.match(/Color: ([^,]+)/);
-  const garmentColor = colorMatch ? colorMatch[1].trim() : "original";
+  // 1. Always analyze the physical product photo via Qwen-VL so collar/pockets/buttons/skirt-vs-pants/material details
+  //    are NEVER discarded when a colour variation label is passed via garmentDetailsOverride!
+  const visionAnalysis = await analyzeProductReference(keys.qwenKey, primaryProductUrl, category);
+  const overrideColorMatch = garmentDetailsOverride?.match(/Color:\s*([^,\n]+)/i);
+  const effectiveColor = targetColorOverride || (overrideColorMatch ? overrideColorMatch[1].trim() : visionAnalysis.dominantColor);
+  const isExplicitRecolor = Boolean(
+    targetColorOverride ||
+    (garmentDetailsOverride && /RecolorTarget:\s*true/i.test(garmentDetailsOverride))
+  );
+  const colorInstruction = isExplicitRecolor
+    ? `Locked Target Colour Variation: ${effectiveColor} (KEEP 100% OF GARMENT CUT, COLLAR, POCKETS, BUTTONS & SILHOUETTE FROM IMAGE 3 — RENDER MAIN GARMENT IN ${effectiveColor.toUpperCase()})`
+    : `Color: ${effectiveColor}`;
+
+  const garmentDetails = [
+    colorInstruction,
+    visionAnalysis.topPiece && visionAnalysis.topPiece !== "N/A" ? `Top Piece: ${visionAnalysis.topPiece}` : "",
+    visionAnalysis.bottomPiece && visionAnalysis.bottomPiece !== "N/A" ? `Bottom Piece: ${visionAnalysis.bottomPiece}` : "",
+    `Material: ${visionAnalysis.material} (${visionAnalysis.finish})`,
+    visionAnalysis.hardwareColor && visionAnalysis.hardwareColor.toLowerCase() !== "none" ? `Hardware: ${visionAnalysis.hardwareColor}` : "",
+    visionAnalysis.distinctiveDetails && visionAnalysis.distinctiveDetails.toLowerCase() !== "none" ? `Details: ${visionAnalysis.distinctiveDetails}` : "",
+  ].filter(Boolean).join(", ");
+  console.log(`[Unified VTON] Resolved Full Garment DNA: ${garmentDetails}`);
+
   const enterprisePromptObj = buildEnterpriseBrandPrompt(scene || "studio", category);
 
-  // 2. Identify if non-apparel (specialized routing required)
+  // 2. Identify clothing vs non-apparel accurately (never push Trouser / Skirt / Two Piece into Specialized Object pipeline!)
   const lowerCat = category.toLowerCase();
-  const isClothing = lowerCat.includes("apparel") || lowerCat.includes("clothing") || lowerCat.includes("top") || lowerCat.includes("bottom") || lowerCat.includes("dress") || lowerCat.includes("shirt") || lowerCat.includes("jacket") || lowerCat.includes("pants") || lowerCat.includes("suit");
+  const apparelKeywords = [
+    "apparel", "clothing", "garment", "fashion", "top", "bottom", "dress", "shirt", "blouse",
+    "jacket", "blazer", "coat", "pants", "trouser", "skirt", "suit", "two piece", "two-piece",
+    "2-piece", "co-ord", "coord", "jumpsuit", "romper", "jeans", "shorts", "sweater", "hoodie",
+    "cardigan", "vest", "knit", "gown", "general"
+  ];
+  const isClothing = apparelKeywords.some((k) => lowerCat.includes(k)) || (!isProductStudioCategory(category) && !lowerCat.includes("accessor"));
 
   if (!isClothing) {
     console.log(`[Unified VTON] Non-apparel product detected ("${category}"). Routing to Specialized Object Pipeline.`);
@@ -3041,7 +3163,7 @@ async function runUnifiedVTON(
   }
 
   let lastReasoning = "";
-  const maxRetries = 3;
+  const maxRetries = isVideoMasterFrame ? 2 : 3;
   let bestResultUrl: string | null = null;
   let bestResultScore = 0;
   let shapeFailedBestUrl: string | null = null;
@@ -3064,14 +3186,17 @@ async function runUnifiedVTON(
 
     const engines = [
       {
+        // Note: Only run dedicated geometric FASHN/Kolors VTON when not requesting a synthetic fabric recolor,
+        // otherwise Wan reference-synthesis handles exact silhouette + requested fabric colour transfer cleanly.
         name: "Fal.ai VTON",
-        available: !!keys.falKey && !falBalanceExhausted,
+        available: !!keys.falKey && !falBalanceExhausted && !isExplicitRecolor,
         fn: async () => {
           return await callFalAI(
             keys.falKey,
             personImageUrl,
             primaryProductUrl,
-            falPersonaPrompt
+            falPersonaPrompt,
+            category
           );
         }
       },
@@ -3080,11 +3205,17 @@ async function runUnifiedVTON(
         available: !!keys.qwenKey,
         fn: async () => {
           let strictnessPromptModifier = "";
-          if (attempt === 2) {
-            strictnessPromptModifier = `CRITICAL SILHOUETTE & COLOUR REGENERATION: The garment MUST match Image 3's exact color (${garmentDetails}) and structural shape. If Image 3 is a VEST / WAISTCOAT SET, the model MUST wear the vest/waistcoat set in the exact color. If a SKIRT or SKIRT SUIT, the model MUST wear a SKIRT. If TROUSERS, match the trousers!`;
-          } else if (attempt === 3) {
-            strictnessPromptModifier = `CRITICAL AUDIT NOTICE: Zero tolerance for garment alterations. Reconstruct Image 3's exact outfit (${garmentDetails}) with 100% fidelity in color, cut, and layering.`;
+          if (attempt >= 2) {
+            strictnessPromptModifier = [
+              `CRITICAL DEFECT CORRECTION FROM PREVIOUS AUDIT (MUST FIX ON THIS RENDER): ${lastReasoning || "Preserve exact cut, collar, buttons, pockets, and shade."}`,
+              `Match Image 3's EXACT structure (${visionAnalysis.topPiece || "exact top"} + ${visionAnalysis.bottomPiece || "exact bottom"}) and target colour (${effectiveColor}). DO NOT add or remove buttons, lapels, pockets, or swap skirt/trousers!`
+            ].join("\n");
           }
+
+          const colorSection = isExplicitRecolor
+            ? `• TARGET COLOUR VARIATION OVERRIDE (${effectiveColor}): Keep 100% of Image 3's EXACT garment structure (${visionAnalysis.topPiece}, ${visionAnalysis.bottomPiece}, ${visionAnalysis.hardwareColor}, ${visionAnalysis.distinctiveDetails}), fabric drape, and tailoring — render the main garment fabric cleanly in **${effectiveColor}** instead of Image 3's original dye!`
+            : `• 100% EXACT COLOUR & HUE SHADE MATCH:
+  - Match the exact colour and shade from Image 3 (${effectiveColor}). DO NOT darken, brighten, desaturate, or shift the hue.`;
 
           const anatomyPrompt = "ANATOMY CONTROLS: Perfect anatomy, highly detailed face, flawless hands, five fingers, physically correct proportions. NO mutated hands, NO broken fingers, NO extra limbs, NO distorted face.";
 
@@ -3095,17 +3226,15 @@ THREE REFERENCE IMAGES PROVIDED:
 • Image 1 (Studio Master) — use for BACKGROUND ENVIRONMENT ONLY.
 • Image 2 (REAL HUMAN MODEL, ${targetGender} ${targetEthnicity}) — use this person's face, skin tone, and body.
 • Image 3 (EXACT PRODUCT) — the exact garment to transfer onto the model.
-YOUR MAIN MANDATE: Dress the person from Image 2 in the exact garment from Image 3 (${garmentDetails}), photographed in the studio from Image 1.
-• 100% EXACT GARMENT RECONSTRUCTION & STRUCTURE MATCH:
-  - Reconstruct the EXACT garment design, cut, collar, sleeves, layering, and silhouette shown in Image 3 (${garmentDetails}).
-  - If Image 3 is a VEST / WAISTCOAT SUIT SET (e.g. asymmetrical or single-breasted vest over shirt with matching trousers), the model MUST wear that EXACT vest and trousers!
-  - If Image 3 is a TAILORED SUIT, BLAZER, JUMPSUIT, DRESS, TOP, BLOUSE, or TROUSERS — faithfully replicate the exact pieces, collar, buttons, lapels, waistline, and structure from Image 3.
-  - DO NOT invent chest flap pockets, collars, or cuts that do not exist in Image 3.
-• 100% EXACT COLOUR & HUE SHADE MATCH:
-  - Match the exact color and shade from Image 3 and Selected Variation (${garmentDetails}).
-  - If the garment is Navy Blue, it MUST be Navy Blue. If Cognac/Rust Brown, it MUST be Cognac/Rust Brown. If Cream/Beige, it MUST be Cream/Beige.
-  - DO NOT alter the color to black, maroon, or any different hue.
-• POCKETS, BUTTONS & DETAILS LOCK: Transfer every genuine seam, button, and design detail from Image 3 onto the model with 100% exact fidelity.
+YOUR MAIN MANDATE: Dress the person from Image 2 in the EXACT garment from Image 3 (${garmentDetails}), photographed in the studio from Image 1.
+• 100% EXACT GARMENT RECONSTRUCTION & STRUCTURE MATCH (ZERO ALTERATIONS):
+  - TOP PIECE SPECIFICATION: ${visionAnalysis.topPiece || "Exact top garment cut from Image 3"}
+  - BOTTOM PIECE SPECIFICATION: ${visionAnalysis.bottomPiece || "Exact bottom silhouette from Image 3"}
+  - MATERIAL & HARDWARE: ${visionAnalysis.material} (${visionAnalysis.finish}); Hardware/Trims: ${visionAnalysis.hardwareColor}; Details: ${visionAnalysis.distinctiveDetails || "preserve every seam, cut-out, and pleat"}
+  - NEVER convert a collared shirt with chest pockets into a lapel blazer (or vice versa).
+  - NEVER convert a skirt into trousers/pants (or trousers into a skirt).
+  - NEVER invent buttons, pockets, belts, logos, or zippers not present in Image 3, and NEVER omit hardware that IS in Image 3.
+${colorSection}
 • Product Name: ${description}
 • Selected Variation: ${garmentDetails}`,
 
@@ -3189,29 +3318,39 @@ ${bodyType ? `• BODY TYPE & POSTURE: ${bodyType.replace(/_/g, " ")}.` : ""}
           console.log(`[Unified VTON] Engine ${engine.name} succeeded. Verifying fidelity...`);
 
           const humanAudit = await verifyHumanQuality(keys.qwenKey, resultUrl, personImageUrl, targetGender);
-          if (!humanAudit.pass) {
+          const minorHandOnlyIssue =
+            humanAudit.issues.length > 0 &&
+            humanAudit.issues.every((iss: string) => /finger|hand/i.test(iss)) &&
+            humanAudit.score >= 70;
+          if (!humanAudit.pass && !(isVideoMasterFrame && minorHandOnlyIssue)) {
             console.warn(`[Unified VTON] ❌ Human Quality Audit FAILED: ${humanAudit.issues.join(", ")}`);
             lastReasoning = "Failed human anatomy check: " + humanAudit.issues.join(", ");
-            continue;
-          }
-          const shapeAudit = await verifyClothingShape(keys.qwenKey, productImages, resultUrl);
-          if (!shapeAudit.pass) {
-            console.warn(`[Unified VTON] ❌ Clothing Shape Audit FAILED: ${shapeAudit.reason}`);
-            lastReasoning = "Failed shape audit: " + shapeAudit.reason;
-            // Track as shape-failed best candidate so we can serve it as last resort
-            // if every other engine is also unavailable (Fal exhausted, HF spaces dead, Photta skipped)
-            const shapeFailedFidelity = await verifyProductFidelity(keys.qwenKey, productImages, resultUrl, enterprisePromptObj.profile.qualityRequirements);
-            if (shapeFailedFidelity.score > shapeFailedBestScore) {
-              shapeFailedBestScore = shapeFailedFidelity.score;
+            if (isVideoMasterFrame && !shapeFailedBestUrl && humanAudit.score >= 65) {
               shapeFailedBestUrl = resultUrl;
-              console.warn(`[Unified VTON] 📌 Saved shape-failed candidate (score ${shapeFailedFidelity.score}%): ${engine.name}`);
+              shapeFailedBestScore = humanAudit.score;
             }
             continue;
           }
 
-          const audit = await verifyProductFidelity(keys.qwenKey, productImages, resultUrl, enterprisePromptObj.profile.qualityRequirements);
+          if (!isExplicitRecolor) {
+            const shapeAudit = await verifyClothingShape(keys.qwenKey, productImages, resultUrl);
+            if (!shapeAudit.pass) {
+              console.warn(`[Unified VTON] ❌ Clothing Shape Audit FAILED: ${shapeAudit.reason}`);
+              lastReasoning = "Failed shape audit: " + shapeAudit.reason;
+              const shapeFailedFidelity = await verifyProductFidelity(keys.qwenKey, productImages, resultUrl, enterprisePromptObj.profile.qualityRequirements);
+              if (shapeFailedFidelity.score > shapeFailedBestScore) {
+                shapeFailedBestScore = shapeFailedFidelity.score;
+                shapeFailedBestUrl = resultUrl;
+                console.warn(`[Unified VTON] 📌 Saved shape-failed candidate (score ${shapeFailedFidelity.score}%): ${engine.name}`);
+              }
+              continue;
+            }
+          }
 
-          if (audit.pass) {
+          const audit = await verifyProductFidelity(keys.qwenKey, productImages, resultUrl, enterprisePromptObj.profile.qualityRequirements);
+          const passThreshold = isExplicitRecolor ? true : audit.pass;
+
+          if (passThreshold || (isVideoMasterFrame && audit.score >= 75)) {
             console.log(`[Unified VTON] ✅ Apparel fidelity check PASSED for: ${engine.name} (Score: ${audit.score}%)`);
             return resultUrl;
           } else {
@@ -3245,20 +3384,9 @@ ${bodyType ? `• BODY TYPE & POSTURE: ${bodyType.replace(/_/g, " ")}.` : ""}
     return bestResultUrl;
   }
 
-  // Last resort: serve the highest-scoring shape-failed result when no shape-passing candidate exists.
-  // This occurs when Wan is the only working engine but consistently generates a wrong silhouette
-  // (e.g. trousers instead of a skirt) — better to return the best available image than a hard error.
-  if (shapeFailedBestUrl && shapeFailedBestScore >= 60) {
+  if (shapeFailedBestUrl && shapeFailedBestScore >= (isVideoMasterFrame ? 60 : 78)) {
     console.warn(
-      `[Unified VTON] ⚠️ Serving shape-failed best-effort result (${shapeFailedBestScore}%) — no shape-passing engine available. Reason: ${lastReasoning}`
-    );
-    return shapeFailedBestUrl;
-  }
-
-  // Absolute last resort: any Wan result even if fidelity score is very low
-  if (shapeFailedBestUrl) {
-    console.warn(
-      `[Unified VTON] ⚠️ Serving any available shape-failed result (${shapeFailedBestScore}%) as absolute fallback.`
+      `[Unified VTON] ⚠️ Serving shape-failed best-effort result (${shapeFailedBestScore}%). Reason: ${lastReasoning}`
     );
     return shapeFailedBestUrl;
   }
@@ -3493,6 +3621,20 @@ Deno.serve(async (req) => {
             }
             return new Response(JSON.stringify({ success: true, imageUrls: generatedUrls }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
           } else {
+            let avatarVariantOverride: string | undefined;
+            let avatarColorOverride: string | undefined;
+            const avd = body.variantDetails;
+            if (avd && typeof avd === "object") {
+              const p: string[] = [];
+              if (avd.primaryColor) p.push(`Color: ${avd.primaryColor}`);
+              if (avd.garmentType) p.push(`Type: ${avd.garmentType}`);
+              if (avd.name) p.push(`Name: ${avd.name}`);
+              if (avd.isRecolorVariant || avd.targetColorOverride) {
+                avatarColorOverride = String(avd.targetColorOverride || avd.primaryColor || "").trim();
+                p.push("RecolorTarget: true");
+              }
+              if (p.length > 0) avatarVariantOverride = p.join(", ");
+            }
             // Map the exact product onto the reference image/generated baseline portrait
             const url = await runUnifiedVTON(
               { qwenKey: QWEN_API_KEY, falKey: FAL_KEY, phottaKey: PHOTTA_API_KEY, hfToken: HF_TOKEN },
@@ -3508,9 +3650,10 @@ Deno.serve(async (req) => {
               hairstyle,
               makeup,
               body.brandLogoUrl,
-              undefined,
+              avatarVariantOverride,
               skinTone,
-              bodyType
+              bodyType,
+              { isVideoMasterFrame: true, targetColorOverride: avatarColorOverride }
             );
             let persistedUrl = await persistMedia(supabase, url, "avatars");
             return new Response(JSON.stringify({ success: true, imageUrl: persistedUrl }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -3675,27 +3818,48 @@ Deno.serve(async (req) => {
 
       } else {
         // ── Single-Product Async Path (avoids Edge Function HTTP 546 WORKER_LIMIT timeouts) ──
-        console.log("Stage 2: Creating Luxury VTON Master Frame...");
-        const masterFrameUrl = await runUnifiedVTON(
-          { qwenKey: QWEN_API_KEY, falKey: FAL_KEY, phottaKey: PHOTTA_API_KEY, hfToken: HF_TOKEN },
-          referenceImage,
-          productImages,
-          productCategory || "apparel",
-          productName || "garment",
-          supabase,
-          avatarEthnicity,
-          avatarGender,
-          setting || body.scene || "",
-          style || "",
-          hairstyle,
-          makeup,
-          body.brandLogoUrl,
-          undefined,
-          complexion,
-          bodyType
-        );
-        persistedMasterUrl = await persistMedia(supabase, masterFrameUrl, "master_frames");
-        console.log(`✅ Master Frame created: ${persistedMasterUrl}`);
+        let ugcVariantOverride: string | undefined;
+        let ugcColorOverride: string | undefined;
+        const ugcVd = body.variantDetails;
+        if (ugcVd && typeof ugcVd === "object") {
+          const p: string[] = [];
+          if (ugcVd.primaryColor) p.push(`Color: ${ugcVd.primaryColor}`);
+          if (ugcVd.garmentType) p.push(`Type: ${ugcVd.garmentType}`);
+          if (ugcVd.name) p.push(`Name: ${ugcVd.name}`);
+          if (ugcVd.isRecolorVariant || ugcVd.targetColorOverride) {
+            ugcColorOverride = String(ugcVd.targetColorOverride || ugcVd.primaryColor || "").trim();
+            p.push("RecolorTarget: true");
+          }
+          if (p.length > 0) ugcVariantOverride = p.join(", ");
+        }
+
+        if (body.skipVTON === true && referenceImage && /^https?:\/\//i.test(referenceImage) && !ugcColorOverride) {
+          console.log("Stage 2: Reusing already-dressed Step 2 avatar frame (skipVTON=true) — avoiding redundant VTON timeout.");
+          persistedMasterUrl = await persistMedia(supabase, referenceImage, "master_frames") || referenceImage;
+        } else {
+          console.log("Stage 2: Creating Luxury VTON Master Frame...");
+          const masterFrameUrl = await runUnifiedVTON(
+            { qwenKey: QWEN_API_KEY, falKey: FAL_KEY, phottaKey: PHOTTA_API_KEY, hfToken: HF_TOKEN },
+            referenceImage,
+            productImages,
+            productCategory || "apparel",
+            productName || "garment",
+            supabase,
+            avatarEthnicity,
+            avatarGender,
+            setting || body.scene || "",
+            style || "",
+            hairstyle,
+            makeup,
+            body.brandLogoUrl,
+            ugcVariantOverride,
+            complexion,
+            bodyType,
+            { isVideoMasterFrame: true, targetColorOverride: ugcColorOverride }
+          );
+          persistedMasterUrl = await persistMedia(supabase, masterFrameUrl, "master_frames") || masterFrameUrl;
+          console.log(`✅ Master Frame created: ${persistedMasterUrl}`);
+        }
 
         // --- STAGE 3: SUBMIT ASYNC MOTION JOB (polled by client via check-video-status) ---
         console.log("Stage 3: Submitting async AI Video Motion job...");
@@ -3707,7 +3871,7 @@ Deno.serve(async (req) => {
 
         const submitted = await submitVideoJobAsync(
           { falKey: FAL_KEY, qwenKey: QWEN_API_KEY },
-          persistedMasterUrl || masterFrameUrl,
+          persistedMasterUrl,
           videoPrompt,
           avatarGender,
           scriptText || "",
@@ -3719,6 +3883,7 @@ Deno.serve(async (req) => {
           success: true,
           pending: true,
           provider: submitted.provider,
+          model: submitted.model,
           requestId: submitted.requestId,
           statusUrl: submitted.statusUrl,
           responseUrl: submitted.responseUrl,
@@ -3883,6 +4048,9 @@ Deno.serve(async (req) => {
         });
       }
 
+      // Persist completed video URL into Supabase Storage so ephemeral provider links never expire
+      const persistedVideoUrl = (await persistMedia(supabase, rawVideoUrl, "videos", FAL_KEY)) || rawVideoUrl;
+
       // Generate lightweight voiceover track non-fatally if a script is present
       let audioUrl: string | null = null;
       if (scriptText && typeof scriptText === "string" && scriptText.trim()) {
@@ -3902,7 +4070,7 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({
         success: true,
         status: "COMPLETED",
-        videoUrl: rawVideoUrl,
+        videoUrl: persistedVideoUrl,
         audioUrl,
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
@@ -3919,11 +4087,8 @@ Deno.serve(async (req) => {
       const bodyType = (body.bodyType || meta.body_type || influencer?.body_type || "").trim();
       const forceRegenerate = body.forceRegenerate === true;
 
-      // Build a verified garment descriptor from the decompose-image variant details when
-      // the frontend sends them (i.e. for grid/composite products). This bypasses the
-      // detectGarmentColor re-analysis on the cropped sub-image and uses the trusted data
-      // that was extracted from the FULL grid image — preventing garment hallucination.
       let variantGarmentOverride: string | undefined;
+      let targetColorOverride: string | undefined;
       const vd = body.variantDetails;
       if (vd && typeof vd === "object") {
         const parts: string[] = [];
@@ -3931,9 +4096,13 @@ Deno.serve(async (req) => {
         if (vd.garmentType)  parts.push(`Type: ${vd.garmentType}`);
         if (vd.name)         parts.push(`Name: ${vd.name}`);
         if (vd.confidence)   parts.push(`Confidence: ${vd.confidence}%`);
+        if (vd.isRecolorVariant || vd.targetColorOverride) {
+          targetColorOverride = String(vd.targetColorOverride || vd.primaryColor || "").trim();
+          parts.push("RecolorTarget: true");
+        }
         if (parts.length > 0) {
           variantGarmentOverride = parts.join(", ");
-          console.log(`[Campaign Shot] Using pre-verified variant garment descriptor: ${variantGarmentOverride}`);
+          console.log(`[Campaign Shot] Using variant descriptor (will merge with full Vision DNA): ${variantGarmentOverride}`);
         }
       }
 
@@ -4015,7 +4184,8 @@ Deno.serve(async (req) => {
           body.brandLogoUrl,
           variantGarmentOverride,
           complexion,
-          bodyType
+          bodyType,
+          { targetColorOverride }
         );
 
         // --- OFFICIAL BRAND LOGO COMPOSITING (HARD REQUIREMENT) ---

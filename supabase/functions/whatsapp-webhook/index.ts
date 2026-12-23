@@ -411,57 +411,142 @@ function findMatchingProduct(rawName: string, products: any[] | null | undefined
   return scoredMatch;
 }
 
-function getValidProductImageUrl(product: any): string | null {
-  if (!product || !Array.isArray(product.images)) return null;
+function getValidProductImageUrls(product: any, limit = 6): string[] {
+  if (!product || !Array.isArray(product.images)) return [];
+  const seen = new Set<string>();
+  const preferred: string[] = [];
+  const secondary: string[] = [];
   for (const rawUrl of product.images) {
     if (typeof rawUrl !== "string") continue;
     const trimmed = rawUrl.trim();
-    if (/^https?:\/\/\S+/i.test(trimmed)) {
-      return trimmed.replace(/ /g, "%20");
+    if (!/^https?:\/\/\S+/i.test(trimmed)) continue;
+    const cleanUrl = trimmed.replace(/ /g, "%20");
+    if (seen.has(cleanUrl)) continue;
+    seen.add(cleanUrl);
+    const pathOnly = cleanUrl.split("?")[0].toLowerCase();
+    if (/\.(jpe?g|png)$/i.test(pathOnly)) {
+      preferred.push(cleanUrl);
+    } else if (!/\.(webp|jfif|avif|svg)$/i.test(pathOnly)) {
+      preferred.push(cleanUrl);
+    } else {
+      secondary.push(cleanUrl);
     }
   }
-  return null;
+  const ordered = preferred.length > 0 ? [...preferred, ...secondary] : secondary;
+  return ordered.slice(0, Math.max(1, limit));
+}
+
+function getValidProductImageUrl(product: any): string | null {
+  return getValidProductImageUrls(product, 1)[0] || null;
+}
+
+function customerWantsMultiplePhotos(userMessage?: string): boolean {
+  if (!userMessage) return false;
+  return /\b(all|more|multiple|several|every|both|other|different|pictures?|photos?|images?|pics?|angles?|views?|colou?rs?|options?|send\s+\d+)\b/i.test(
+    userMessage
+  );
 }
 
 function extractAndCleanProductTags(
   rawText: string,
-  products: any[] | null | undefined
+  products: any[] | null | undefined,
+  userMessage?: string
 ): {
   cleanedText: string;
-  mediaProducts: Array<{ product: any; imageUrl: string }>;
+  mediaProducts: Array<{ product: any; imageUrl: string; photoIndex: number; totalPhotos: number }>;
 } {
   const tagRegex = /\{\{([^}]+)\}\}/g;
-  const seenIds = new Set<string>();
-  const mediaProducts: Array<{ product: any; imageUrl: string }> = [];
+  const parsedTags: Array<{ product: any; explicitAll: boolean; requestedCount: number; rawName: string }> = [];
+  const seenProductIds = new Set<string>();
   let match: RegExpExecArray | null;
 
   while ((match = tagRegex.exec(rawText)) !== null) {
-    const tagName = match[1].trim();
+    const rawInner = match[1].trim();
+    const parts = rawInner.split("|").map((s) => s.trim());
+    const tagName = parts[0] || rawInner;
+    const modifier = (parts[1] || "").toLowerCase();
+    const explicitAll = modifier === "all" || modifier === "multi" || modifier === "photos";
+    const parsedNum = /^\d+$/.test(modifier) ? parseInt(modifier, 10) : 0;
+
     const product = findMatchingProduct(tagName, products);
-    if (product && !seenIds.has(product.id)) {
-      const imageUrl = getValidProductImageUrl(product);
-      if (imageUrl) {
-        seenIds.add(product.id);
-        mediaProducts.push({ product, imageUrl });
+    if (product) {
+      if (!seenProductIds.has(product.id)) {
+        seenProductIds.add(product.id);
+        parsedTags.push({ product, explicitAll, requestedCount: parsedNum, rawName: tagName });
       } else {
-        console.warn(`[Media] Matched "${product.name}" for tag "{{${tagName}}}" but it has no valid HTTP image URL.`);
+        const existing = parsedTags.find((t) => t.product.id === product.id);
+        if (existing) {
+          existing.explicitAll = true;
+        }
       }
-    } else if (!product) {
-      console.warn(`[Media] Could not match catalogue product for tag "{{${tagName}}}".`);
+    } else {
+      console.warn(`[Media] Could not match catalogue product for tag "{{${rawInner}}}".`);
     }
-    if (mediaProducts.length >= 3) break;
+    if (parsedTags.length >= 6) break;
+  }
+
+  const MAX_MEDIA_ITEMS = 8;
+  const wantsMulti = customerWantsMultiplePhotos(userMessage);
+  const mediaProducts: Array<{ product: any; imageUrl: string; photoIndex: number; totalPhotos: number }> = [];
+  const seenUrls = new Set<string>();
+
+  for (const tag of parsedTags) {
+    if (mediaProducts.length >= MAX_MEDIA_ITEMS) break;
+    const validUrls = getValidProductImageUrls(tag.product, 6);
+    if (validUrls.length === 0) {
+      console.warn(`[Media] Matched "${tag.product.name}" for tag "{{${tag.rawName}}}" but it has no valid HTTP image URL.`);
+      continue;
+    }
+
+    const perProductLimit = tag.explicitAll
+      ? Math.min(5, validUrls.length)
+      : tag.requestedCount > 1
+        ? Math.min(5, tag.requestedCount, validUrls.length)
+        : parsedTags.length === 1 && wantsMulti
+          ? Math.min(5, validUrls.length)
+          : 1;
+
+    const chosen = validUrls.filter((u) => !seenUrls.has(u)).slice(0, perProductLimit);
+    chosen.forEach((imageUrl, idx) => {
+      if (mediaProducts.length < MAX_MEDIA_ITEMS) {
+        seenUrls.add(imageUrl);
+        mediaProducts.push({
+          product: tag.product,
+          imageUrl,
+          photoIndex: idx + 1,
+          totalPhotos: chosen.length,
+        });
+      }
+    });
   }
 
   const cleanedText = rawText
     .replace(/^[ \t]*\{\{[^}]+\}\}[ \t]*\r?\n?/gm, "")
     .replace(/\{\{([^}]+)\}\}/g, (_full, inner) => {
-      const matched = findMatchingProduct(String(inner).trim(), products);
-      return `*${String(matched?.name || inner).trim()}*`;
+      const baseTag = String(inner).split("|")[0].trim();
+      const matched = findMatchingProduct(baseTag, products);
+      return `*${String(matched?.name || baseTag).trim()}*`;
     })
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
   return { cleanedText, mediaProducts };
+}
+
+async function resolveActivePaymentProvider(supabaseClient: any): Promise<string> {
+  try {
+    const { data: cfg } = await supabaseClient
+      .from("settings")
+      .select("key, value")
+      .in("key", ["default_payment_provider", "paychangu_enabled", "onekhusa_enabled"]);
+    const map = Object.fromEntries((cfg || []).map((r: any) => [r.key, r.value]));
+    if (map.default_payment_provider) return String(map.default_payment_provider).toLowerCase();
+    if (map.paychangu_enabled === "true") return "paychangu";
+    if (map.onekhusa_enabled === "true") return "onekhusa";
+  } catch (e) {
+    console.warn("Could not load payment provider setting, defaulting to paychangu:", e);
+  }
+  return "paychangu";
 }
 
 function sanitizeCustomerName(raw: unknown, fallback?: string | null): string {
@@ -573,6 +658,10 @@ async function sendSmartMessageWithRetry(
         console.warn(`Twilio attempt ${attempts} failed for ${to}: ${error.message}`);
         
         if (attempts >= maxAttempts) {
+          if (options?.mediaUrl) {
+            console.error(`Max retries reached sending WhatsApp media (${options.mediaUrl}) to ${to}; skipping template fallback.`);
+            throw error;
+          }
           try {
             console.log(`Max retries reached. Falling back to template message for ${to}`);
             const finalTemplateSid = options?.templateSid || TEMPLATES.GENERAL_RESPONSE;
@@ -783,6 +872,8 @@ serve(async (req) => {
         }
         if (p.sizes && p.sizes.length > 0) details += ` | Sizes: ${p.sizes.join(", ")}`;
         if (p.colors && p.colors.length > 0) details += ` | Colours: ${p.colors.join(", ")}`;
+        const photoCount = getValidProductImageUrls(p, 10).length;
+        if (photoCount > 0) details += ` | Photos: ${photoCount}`;
         if (p.description) {
           const shortDesc = p.description.replace(/\s+/g, " ").trim().slice(0, 140);
           if (shortDesc) details += ` | Description: ${shortDesc}`;
@@ -791,20 +882,21 @@ serve(async (req) => {
       }).join("\n") || "No products available";
 
       const sendAIResponseWithMedia = async (rawReply: string, templateSid = TEMPLATES.GENERAL_RESPONSE) => {
-        const { cleanedText, mediaProducts } = extractAndCleanProductTags(rawReply, products);
-        const textToSend = cleanedText || (mediaProducts.length > 0 ? `Here is our *${String(mediaProducts[0].product.name).trim()}*:` : "");
+        const { cleanedText, mediaProducts } = extractAndCleanProductTags(rawReply, products, body);
+        const textToSend = cleanedText || (mediaProducts.length > 0 ? `Here are our photos for *${String(mediaProducts[0].product.name).trim()}*:` : "");
 
         if (textToSend) {
           await sendWhatsApp(from, textToSend, undefined, templateSid);
           await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: textToSend });
         }
 
-        for (const { product, imageUrl } of mediaProducts) {
+        for (const { product, imageUrl, photoIndex, totalPhotos } of mediaProducts) {
           const cleanName = String(product.name || "").trim();
           const priceLabel = `${product.currency || "MWK"} ${Number(product.price || 0).toLocaleString()}`;
+          const photoTag = totalPhotos > 1 ? ` (Photo ${photoIndex}/${totalPhotos})` : "";
           try {
-            await sendWhatsApp(from, `✨ *${cleanName}* — ${priceLabel}`, imageUrl, TEMPLATES.GENERAL_RESPONSE);
-            console.log(`[Media] ✅ Sent WhatsApp image for "${cleanName}" to ${customerPhone}`);
+            await sendWhatsApp(from, `✨ *${cleanName}*${photoTag} — ${priceLabel}`, imageUrl, TEMPLATES.GENERAL_RESPONSE);
+            console.log(`[Media] ✅ Sent WhatsApp image${photoTag} for "${cleanName}" to ${customerPhone}`);
           } catch (mediaErr: any) {
             console.error(`[Media] ❌ Failed sending WhatsApp image for "${cleanName}" (${imageUrl}):`, mediaErr?.message || mediaErr);
           }
@@ -1027,9 +1119,10 @@ serve(async (req) => {
                 }
               }
 
-              // Invoke create-payment
+              // Invoke create-payment using configured active gateway (defaults to PayChangu)
               const SUPABASE_URL_INT = Deno.env.get("SUPABASE_URL")!;
               const SUPABASE_SERVICE_ROLE_KEY_INT = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+              const activeProvider = await resolveActivePaymentProvider(supabase);
 
               const payRes = await fetch(`${SUPABASE_URL_INT}/functions/v1/create-payment`, {
                 method: "POST",
@@ -1039,7 +1132,7 @@ serve(async (req) => {
                 },
                 body: JSON.stringify({
                   action:      "create_payment",
-                  provider:    "onekhusa",
+                  provider:    activeProvider,
                   order_id:    newOrder.id,
                   amount:      newOrder.total,
                   currency:    "MWK",
@@ -1056,19 +1149,19 @@ serve(async (req) => {
                 // Clear pending_order and conversation agent_id once payment link succeeds
                 await supabase.from("conversations").update({ pending_order: null, agent_id: null }).eq("id", convo.id);
                 const firstNameGreeting = hasRealName ? `, ${custName.split(" ")[0]}` : "";
-                const linkMsg = `✅ Order confirmed${firstNameGreeting}! 🎉\n\n💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, Mpamba, or Card.\nWe'll start processing your *${canonicalProductName}* as soon as payment is confirmed! 🚀✨`;
+                const linkMsg = `✅ Order confirmed${firstNameGreeting}! 🎉\n\n💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, TNM Mpamba, or Bank Card.\nWe'll start processing your *${canonicalProductName}* as soon as payment is confirmed! 🚀✨`;
                 await sendWhatsApp(from, linkMsg, undefined, TEMPLATES.ORDER_CONFIRMATION);
                 await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link sent: ${payData.checkout_url}` });
-                console.log(`✅ Payment link sent (YES intercept) to ${from}: ${payData.checkout_url}`);
+                console.log(`✅ Payment link sent (YES intercept via ${activeProvider}) to ${from}: ${payData.checkout_url}`);
               } else {
                 // Preserve pending_order with order_id so retrying YES reuses the same order
                 await supabase.from("conversations").update({
                   pending_order: { ...orderData, order_id: newOrder.id },
                 }).eq("id", convo.id);
                 const errDetail = payData.error || payData.raw || JSON.stringify(payData);
-                console.error("❌ OneKhusa failed (YES intercept):", errDetail);
+                console.error(`❌ ${activeProvider} failed (YES intercept):`, errDetail);
                 await sendWhatsApp(from, `⚠️ We're having a brief issue generating your payment link. Our team will send it to you within a few minutes. Sorry for the inconvenience! 🙏`, undefined, TEMPLATES.SUPPORT_FOLLOWUP);
-                await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link generation failed: ${errDetail}` });
+                await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link generation failed (${activeProvider}): ${errDetail}` });
               }
 
               return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
@@ -1127,12 +1220,12 @@ ACCURACY & MEMORY:
 - NEVER alter the selected product, size, or colour in subsequent messages.
 
 🚨 CRITICAL SECURITY & PAYMENT POLICY (STRICTEST RULE — ZERO TOLERANCE):
-1. EXCLUSIVE SECURE GATEWAY (ONEKHUSA): All customer transactions are processed EXCLUSIVELY via our automated secure OneKhusa payment gateway link.
+1. EXCLUSIVE SECURE GATEWAY (PAYCHANGU): All customer transactions are processed EXCLUSIVELY via our automated secure PayChangu payment gateway link.
 2. ABSOLUTELY NO MANUAL TRANSFERS: You are STRICTLY FORBIDDEN from ever sending, suggesting, or mentioning ANY Airtel Money number, TNM Mpamba number, or Bank Account number (e.g. Standard Bank, National Bank, etc.) under ANY circumstances.
 3. If a customer asks to pay with Airtel Money, Mpamba, or Bank Card, say:
-   "You can pay conveniently with Airtel Money, TNM Mpamba, or Bank Card directly through our official OneKhusa payment link! Once your order summary is confirmed, our system generates a secure link where you simply select Airtel Money or Mpamba, enter your mobile PIN, and your payment is securely verified. 🔐✨"
-4. NEVER CLAIM PAYMENT VERIFICATION OR CONFIRMATION: You are an AI sales assistant and DO NOT process or verify manual bank/mobile transfers. NEVER say "Payment confirmed", "I verified your transfer", or "Your payment was received". Payment receipts are issued automatically by our gateway webhook only when settled on OneKhusa. If a customer says "I've paid", "Done", or sends a screenshot, reply:
-   "Thank you! Our automated system syncs in real-time with the OneKhusa gateway. Once your payment clears through the link, you will receive an instant official receipt and dispatch confirmation here on WhatsApp! If you haven't opened the link yet, please tap your payment link to complete: [payment link]"
+   "You can pay conveniently with Airtel Money, TNM Mpamba, or Bank Card directly through our official PayChangu payment link! Once your order summary is confirmed, our system generates a secure link where you simply select Airtel Money or Mpamba, enter your mobile PIN, and your payment is securely verified. 🔐✨"
+4. NEVER CLAIM PAYMENT VERIFICATION OR CONFIRMATION: You are an AI sales assistant and DO NOT process or verify manual bank/mobile transfers. NEVER say "Payment confirmed", "I verified your transfer", or "Your payment was received". Payment receipts are issued automatically by our gateway webhook only when settled on PayChangu. If a customer says "I've paid", "Done", or sends a screenshot, reply:
+   "Thank you! Our automated system syncs in real-time with our PayChangu payment gateway. Once your payment clears through the link, you will receive an instant official receipt and dispatch confirmation here on WhatsApp! If you haven't opened the link yet, please tap your payment link to complete: [payment link]"
 5. NEVER fabricate or invent payment URLs. Payment links are ONLY generated by our backend system upon order confirmation.
 
 🚚 IMPALA COURIER DELIVERY & SUPPORTED CITIES (CRITICAL CONSTRAINT):
@@ -1238,13 +1331,13 @@ Followed by ONLY: "Perfect! I'm generating your secure payment link right now...
 DO NOT add any payment URL after this message. The actual link will be sent separately by our system.
 
 MEDIA CAPABILITIES:
-- You are integrated with a direct product image delivery system.
-- To send a product photo, wrap ONLY the exact product name from AVAILABLE PRODUCTS in double curly braces without adding category labels or extra text, e.g.: {{Ballerina flat}}.
-- ONLY trigger an image when:
-  a) The customer specifically asks for a photo or image.
-  b) The customer selects a single product and expresses interest.
-- NEVER use these tags when listing multiple options or during general browsing.
-- Inform the customer: "I'm sending you the image of {{Product Name}} now..."
+- You are integrated with a direct multi-image product delivery system.
+- To send a product photo, wrap the exact product name from AVAILABLE PRODUCTS in double curly braces without adding category labels or extra text, e.g.: {{Ballerina Flats}}.
+- When a customer asks to see multiple photos, all angles, or different colour options of a product (especially when "Photos: N" with N > 1), use {{Product Name|all}} (for example: {{Ballerina Flats|all}} or {{Two piece|all}}) so the system sends all available photos!
+- When a customer asks for pictures of multiple products, include each requested tag on its own line (up to 6 products), e.g.:
+  {{Product A}}
+  {{Product B}}
+- Inform the customer warmly that you are sending the requested image(s).
 
 AVAILABLE PRODUCTS:
 ${productList}`;
@@ -1427,6 +1520,7 @@ ${productList}`;
         }
 
         // Invoke create-payment
+        const activeProvider = await resolveActivePaymentProvider(supabase);
         const payRes = await fetch(`${SUPABASE_URL}/functions/v1/create-payment`, {
           method: "POST",
           headers: {
@@ -1435,7 +1529,7 @@ ${productList}`;
           },
           body: JSON.stringify({
             action: "create_payment",
-            provider: "onekhusa",
+            provider: activeProvider,
             order_id: newOrder.id,
             amount: newOrder.total,
             currency: "MWK",
@@ -1447,31 +1541,31 @@ ${productList}`;
 
         const payRawText = await payRes.text();
         const payData = parseJsonSafe(payRawText);
-        console.log("OneKhusa response:", JSON.stringify(payData));
+        console.log(`${activeProvider} response:`, JSON.stringify(payData));
 
         if (payData.success && payData.checkout_url) {
           await supabase.from("conversations").update({ pending_order: null, agent_id: null }).eq("id", convo.id);
           await sendWhatsApp(
             from,
-            `💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, Mpamba, or Card. We'll start processing your order as soon as payment is confirmed! ✨`,
+            `💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, TNM Mpamba, or Card. We'll start processing your order as soon as payment is confirmed! ✨`,
             undefined,
             TEMPLATES.ORDER_CONFIRMATION
           );
           await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link sent: ${payData.checkout_url}` });
-          console.log(`✅ Payment link sent to ${from}: ${payData.checkout_url}`);
+          console.log(`✅ Payment link sent (${activeProvider}) to ${from}: ${payData.checkout_url}`);
         } else {
           await supabase.from("conversations").update({
             pending_order: { ...orderData, order_id: newOrder.id },
           }).eq("id", convo.id);
           const errDetail = payData.error || payData.raw || JSON.stringify(payData);
-          console.error("❌ OneKhusa did not return checkout_url:", errDetail);
+          console.error(`❌ ${activeProvider} did not return checkout_url:`, errDetail);
           await sendWhatsApp(
             from,
             `⚠️ We had a brief issue generating your payment link. Our support team has been notified and will send it to you within a few minutes. Sorry for the inconvenience! 🙏`,
             undefined,
             TEMPLATES.SUPPORT_FOLLOWUP
           );
-          await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link generation failed. Error: ${errDetail}` });
+          await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link generation failed (${activeProvider}). Error: ${errDetail}` });
         }
       };
 
@@ -1488,7 +1582,7 @@ ${productList}`;
       } else if (
         // ── Fallback: AI said "generating" but forgot the JSON block ──
         // Use the pending_order stored when the summary was shown
-        (aiResponse.includes("generating your OneKhusa") || aiResponse.includes("generating your secure payment")) &&
+        (aiResponse.includes("generating your PayChangu") || aiResponse.includes("generating your OneKhusa") || aiResponse.includes("generating your secure payment")) &&
         convo.pending_order
       ) {
         console.log("⚡ Fallback triggered: AI omitted ORDER_JSON block. Using stored pending_order.");
@@ -1513,10 +1607,22 @@ ${productList}`;
     const { action } = jsonBody;
 
     if (action === "send-message") {
-      const { conversationId, phone, message, mediaUrl } = jsonBody;
+      const { conversationId, phone, message, mediaUrl, mediaUrls } = jsonBody;
       if (!phone || !message) throw { status: 400, message: "Phone and message required" };
 
-      await sendWhatsApp(phone, message, mediaUrl, TEMPLATES.GENERAL_RESPONSE);
+      const urlsToSend: string[] = Array.isArray(mediaUrls)
+        ? mediaUrls.filter((u: unknown): u is string => typeof u === "string" && /^https?:\/\/\S+/i.test(u.trim())).slice(0, 8)
+        : (typeof mediaUrl === "string" && /^https?:\/\/\S+/i.test(mediaUrl.trim()) ? [mediaUrl.trim()] : []);
+
+      if (urlsToSend.length <= 1) {
+        await sendWhatsApp(phone, message, urlsToSend[0], TEMPLATES.GENERAL_RESPONSE);
+      } else {
+        await sendWhatsApp(phone, message, urlsToSend[0], TEMPLATES.GENERAL_RESPONSE);
+        for (let i = 1; i < urlsToSend.length; i++) {
+          await new Promise((r) => setTimeout(r, 500));
+          await sendWhatsApp(phone, `📷 Photo ${i + 1}/${urlsToSend.length}`, urlsToSend[i], TEMPLATES.GENERAL_RESPONSE);
+        }
+      }
 
       if (conversationId) {
         await supabase.from("messages").insert({ conversation_id: conversationId, role: "admin", content: message });

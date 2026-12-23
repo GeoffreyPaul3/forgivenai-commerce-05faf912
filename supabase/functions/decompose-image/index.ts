@@ -6,12 +6,82 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version',
 };
 
+function normalizeDeclaredColors(productColors: unknown): string[] {
+  const rawList = Array.isArray(productColors)
+    ? productColors
+    : typeof productColors === "string"
+      ? [productColors]
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of rawList) {
+    if (typeof entry !== "string") continue;
+    for (const part of entry.split(/[,/|&]+/)) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(cleaned);
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeImageUrls(imageUrl?: string, imageUrls?: unknown): string[] {
+  const candidates: string[] = [];
+  if (Array.isArray(imageUrls)) {
+    for (const u of imageUrls) {
+      if (typeof u === "string" && /^https?:\/\/\S+/i.test(u.trim())) {
+        candidates.push(u.trim().replace(/ /g, "%20"));
+      }
+    }
+  }
+  if (typeof imageUrl === "string" && /^https?:\/\/\S+/i.test(imageUrl.trim())) {
+    const primary = imageUrl.trim().replace(/ /g, "%20");
+    if (!candidates.includes(primary)) candidates.unshift(primary);
+  }
+  return Array.from(new Set(candidates)).slice(0, 8);
+}
+
+function canonicalColorKey(colorName: string): string {
+  return String(colorName || "")
+    .toLowerCase()
+    .replace(/\b(jet|deep|dark|light|bright|soft|pale|rich|classic|warm|cool|vibrant|pastel|solid)\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function colorMatches(a: string, b: string): boolean {
+  const na = String(a || "").toLowerCase().trim();
+  const nb = String(b || "").toLowerCase().trim();
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  const ca = canonicalColorKey(na);
+  const cb = canonicalColorKey(nb);
+  return Boolean(ca && cb && (ca === cb || ca.includes(cb) || cb.includes(ca)));
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
 
   try {
-    const { imageUrl, productId, forceRegenerate = false } = await req.json();
-    if (!imageUrl) throw { status: 400, message: "imageUrl is required" };
+    const body = await req.json();
+    const {
+      imageUrl,
+      imageUrls,
+      productId,
+      productName = "",
+      productCategory = "",
+      productColors = [],
+      forceRegenerate = false,
+    } = body;
+
+    const allImageUrls = normalizeImageUrls(imageUrl, imageUrls);
+    if (allImageUrls.length === 0) throw { status: 400, message: "imageUrl or imageUrls is required" };
+
+    const declaredColors = normalizeDeclaredColors(productColors);
 
     const QWEN_API_KEY = Deno.env.get("QWEN_API_KEY") || "";
     if (!QWEN_API_KEY) throw { status: 500, message: "Missing QWEN_API_KEY" };
@@ -21,56 +91,26 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || ""
     );
 
-    // 1. Cache Check
-    const hashData = new TextEncoder().encode(`${productId || 'no-id'}_${imageUrl}`);
+    const hashData = new TextEncoder().encode(
+      `v2_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
+    );
     const hashBuffer = await crypto.subtle.digest("SHA-256", hashData);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const cacheKey = "decompose_" + hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    const cacheKey = "decompose_v2_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
 
-    console.log(`Starting image decomposition for: ${imageUrl}. Cache key: ${cacheKey}`);
+    console.log(`[decompose-image] Starting for ${allImageUrls.length} image(s), declaredColors=${JSON.stringify(declaredColors)}. Cache key: ${cacheKey}`);
 
     if (!forceRegenerate) {
       const { data: cached } = await supabase.from("ugc_cache").select("metadata").eq("cache_key", cacheKey).maybeSingle();
-      if (cached && cached.metadata && cached.metadata.variants && cached.metadata.variants.length > 0) {
-        console.log("Cache hit for decomposed image variants!");
-        return new Response(JSON.stringify({ 
-          success: true, 
+      if (cached && cached.metadata && Array.isArray(cached.metadata.variants) && cached.metadata.variants.length > 0) {
+        console.log("[decompose-image] Cache hit!");
+        return new Response(JSON.stringify({
+          success: true,
           analysis: cached.metadata.analysis,
           variants: cached.metadata.variants,
-          cached: true
+          cached: true,
         }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
     }
-
-    // 2. Call Qwen VL to analyze the image
-    const prompt = `You are an elite fashion catalog analyst. Analyze this product photo to detect all physical garment/color variations shown.
-
-YOUR GOAL: Identify every physical garment or mannequin variation shown and provide its exact color name, layout arrangement, and normalized 2D bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale).
-
-RULES:
-- Count EVERY distinct physical garment or mannequin shown in the photo. If there are 6 mannequins/garments shown, totalPhysicalCount is 6.
-- Use specific real color names: "Sky Blue", "Jet Black", "Ivory White", "Camel Brown", "Olive Green", "Dusty Pink", "Navy Blue", "Burgundy Wine", "Cream Beige", "Cognac Rust", etc.
-- For arrangement: 
-  * "single": 1 garment
-  * "horizontal_N": N garments in a single horizontal row
-  * "vertical_N": N garments stacked in a single column
-  * "grid_RxC": Garments in R rows and C columns (e.g. grid_2x2 for 4 items, grid_2x3 for 6 items in 2 rows of 3, grid_3x2 for 6 items in 3 rows of 2)
-  * "front_back_N": N garments shown with front and back views
-- Order items strictly from LEFT to RIGHT, and TOP to BOTTOM.
-
-Return ONLY valid JSON (no markdown formatting, no other text):
-{
-  "totalPhysicalCount": 6,
-  "arrangement": "grid_2x3",
-  "items": [
-    { "position": 1, "name": "Sky Blue", "garmentType": "Garment", "box_2d": [0, 0, 500, 333], "confidence": 98 },
-    { "position": 2, "name": "Jet Black", "garmentType": "Garment", "box_2d": [0, 333, 500, 666], "confidence": 96 },
-    { "position": 3, "name": "Ivory White", "garmentType": "Garment", "box_2d": [0, 666, 500, 1000], "confidence": 95 },
-    { "position": 4, "name": "Olive Green", "garmentType": "Garment", "box_2d": [500, 0, 1000, 333], "confidence": 94 },
-    { "position": 5, "name": "Dusty Pink", "garmentType": "Garment", "box_2d": [500, 333, 1000, 666], "confidence": 93 },
-    { "position": 6, "name": "Camel Brown", "garmentType": "Garment", "box_2d": [500, 666, 1000, 1000], "confidence": 92 }
-  ]
-}`;
 
     const envVisionModel = Deno.env.get("QWEN_VISION_MODEL");
     const visionCandidates = Array.from(new Set([
@@ -82,245 +122,372 @@ Return ONLY valid JSON (no markdown formatting, no other text):
       "qwen-vl-max",
     ]));
 
-    let res: Response | null = null;
-    let lastErrText = "";
-    for (const model of visionCandidates) {
-      const attemptRes = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", {
-        method: "POST",
-        headers: { "Authorization": `Bearer ${QWEN_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          input: {
-            messages: [{
-              role: "user",
-              content: [{ image: imageUrl }, { text: prompt }]
-            }]
+    async function callQwenVision(targetUrl: string): Promise<any> {
+      const colorHint = declaredColors.length > 0
+        ? `Catalog product "${productName || productCategory || 'Item'}" declares these available colours: ${declaredColors.join(", ")}. Match detected colours accurately.`
+        : `Catalog product: "${productName || productCategory || 'Item'}".`;
+
+      const prompt = `You are an elite fashion catalog analyst. Analyze this product photo to detect all physical garment/product variations shown.
+${colorHint}
+
+YOUR GOAL: Identify every full physical garment, outfit (including top + trousers/skirt together!), or footwear item shown and return its exact colour name, garment type, view ("front", "back", or "side"), and normalized 2D bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale).
+
+CRITICAL RULES:
+- For a two-piece outfit or suit/dress on a mannequin or hanger, the bounding box MUST cover the ENTIRE outfit from top collar/shoulders down to the bottom trousers/skirt hem! NEVER chop off the bottoms.
+- Distinguish FRONT vs BACK views accurately ("view": "front" or "back").
+- Do NOT invent tiny partial sliver boxes narrower than 120 units (12%) or shorter than 180 units (18%).
+- Use specific real colour names: "Sky Blue", "Jet Black", "Ivory White", "Camel Brown", "Olive Green", "Forest Green", "Dusty Pink", "Navy Blue", "Burgundy Wine", "Cream Beige", "Rust Brown", "Royal Blue", etc.
+- Order items strictly from LEFT to RIGHT, TOP to BOTTOM.
+
+Return ONLY valid JSON (no markdown, no explanation):
+{
+  "totalPhysicalCount": 2,
+  "arrangement": "horizontal_2",
+  "items": [
+    { "position": 1, "name": "Forest Green", "garmentType": "Two Piece Set", "view": "front", "box_2d": [50, 40, 960, 480], "confidence": 96 },
+    { "position": 2, "name": "Jet Black", "garmentType": "Two Piece Set", "view": "front", "box_2d": [50, 520, 960, 960], "confidence": 95 }
+  ]
+}`;
+
+      let res: Response | null = null;
+      let lastErrText = "";
+      for (const model of visionCandidates) {
+        try {
+          const attemptRes = await fetch("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${QWEN_API_KEY}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model,
+              input: {
+                messages: [{
+                  role: "user",
+                  content: [{ image: targetUrl }, { text: prompt }]
+                }]
+              }
+            }),
+            signal: AbortSignal.timeout(25000),
+          });
+          if (attemptRes.ok) {
+            res = attemptRes;
+            break;
           }
-        })
-      });
-      if (attemptRes.ok) {
-        res = attemptRes;
-        break;
+          lastErrText = await attemptRes.text();
+          if (attemptRes.status === 404 || lastErrText.toLowerCase().includes("model_not_found") || lastErrText.toLowerCase().includes("model not exist")) {
+            continue;
+          }
+          break;
+        } catch (err: any) {
+          lastErrText = err?.message || String(err);
+        }
       }
-      lastErrText = await attemptRes.text();
-      console.warn(`[decompose-image] model=${model} failed (${attemptRes.status}): ${lastErrText.slice(0, 200)}`);
-      if (attemptRes.status === 404 || lastErrText.toLowerCase().includes("model_not_found") || lastErrText.toLowerCase().includes("model not exist")) {
+
+      if (!res) throw new Error(`Qwen VL error: ${lastErrText}`);
+      const data = await res.json();
+      const rawContent = data.output?.choices?.[0]?.message?.content?.[0]?.text || "{}";
+      const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
+      try {
+        return JSON.parse(jsonMatch ? jsonMatch[0] : "{}");
+      } catch {
+        return { totalPhysicalCount: 1, items: [], arrangement: "single" };
+      }
+    }
+
+    type CropBox = { x: number; y: number; w: number; h: number };
+    function getCropSections(arr: string, count: number, w: number, h: number): CropBox[] {
+      const n = Math.max(1, count);
+      if (arr.startsWith("horizontal_") || arr === "horizontal") {
+        const colW = Math.floor(w / n);
+        return Array.from({ length: n }, (_, i) => ({ x: i * colW, y: 0, w: i === n - 1 ? w - i * colW : colW, h }));
+      }
+      if (arr.startsWith("vertical_") || arr === "vertical") {
+        const rowH = Math.floor(h / n);
+        return Array.from({ length: n }, (_, i) => ({ x: 0, y: i * rowH, w, h: i === n - 1 ? h - i * rowH : rowH }));
+      }
+      if (arr.startsWith("grid_")) {
+        const parts = (arr.split('_')[1] || "2x2").split('x');
+        const rows = parseInt(parts[0]) || 2;
+        const cols = parseInt(parts[1]) || 2;
+        const rowH = Math.floor(h / rows);
+        const colW = Math.floor(w / cols);
+        const grids: CropBox[] = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            grids.push({
+              x: c * colW,
+              y: r * rowH,
+              w: c === cols - 1 ? w - c * colW : colW,
+              h: r === rows - 1 ? h - r * rowH : rowH,
+            });
+          }
+        }
+        return grids.slice(0, n);
+      }
+      return [{ x: 0, y: 0, w, h }];
+    }
+
+    const { Image } = await import("https://deno.land/x/imagescript@1.2.15/mod.ts");
+    const variants: any[] = [];
+    const analyses: any[] = [];
+
+    for (let imgIdx = 0; imgIdx < allImageUrls.length; imgIdx++) {
+      const srcUrl = allImageUrls[imgIdx];
+      let analysisResult: any = { totalPhysicalCount: 1, items: [], arrangement: "single" };
+      try {
+        analysisResult = await callQwenVision(srcUrl);
+      } catch (visErr) {
+        console.warn(`[decompose-image] Vision failed on image ${imgIdx + 1} (${srcUrl}):`, visErr);
+        const fallbackColor = declaredColors[imgIdx] || productName || `Variation ${imgIdx + 1}`;
+        variants.push({
+          url: srcUrl,
+          details: {
+            variationId: variants.length + 1,
+            name: `${fallbackColor} ${productCategory || "Product"}`.trim(),
+            primaryColor: fallbackColor,
+            sourceImageColor: fallbackColor,
+            garmentType: productCategory || "Product",
+            confidence: 88,
+            view: "Front",
+            sourceImageIndex: imgIdx,
+          }
+        });
         continue;
       }
-      break;
-    }
 
-    if (!res) throw new Error(`Qwen VL error: ${lastErrText}`);
+      analyses.push(analysisResult);
+      const rawItems: any[] = Array.isArray(analysisResult.items) ? analysisResult.items : [];
+      const arrangement: string = String(analysisResult.arrangement || "single");
+      const physicalCount = Math.max(1, Number(analysisResult.totalPhysicalCount || rawItems.length || 1));
 
-    const data = await res.json();
-    const rawContent = data.output?.choices?.[0]?.message?.content?.[0]?.text || "{}";
-    console.log("Qwen raw response:", rawContent.substring(0, 500));
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    let analysisResult: any = {};
-    try {
-      analysisResult = JSON.parse(jsonMatch ? jsonMatch[0] : "{}");
-    } catch (e) {
-      analysisResult = { totalPhysicalCount: 1, items: [], arrangement: "single" };
-    }
-
-    const detectedItems: any[] = analysisResult.items || [];
-    const arrangement: string = analysisResult.arrangement || (detectedItems.length >= 6 ? "grid_2x3" : detectedItems.length >= 4 ? "grid_2x2" : "horizontal_" + (detectedItems.length || 1));
-    const physicalCount = Math.max(1, analysisResult.totalPhysicalCount || detectedItems.length || 1);
-
-    console.log(`Detected ${physicalCount} physical items, arrangement: ${arrangement}. Items: ${detectedItems.map((c:any)=>c.name).join(', ')}`);
-
-    let variants: any[] = [];
-
-    try {
-      const { Image } = await import("https://deno.land/x/imagescript@1.2.15/mod.ts");
-
-      const imgRes = await fetch(imageUrl);
-      if (!imgRes.ok) throw new Error("Failed to fetch source image for cropping");
-      const imgBuffer = new Uint8Array(await imgRes.arrayBuffer());
-
-      const decodedImage = await Image.decode(imgBuffer);
-      const W = decodedImage.width;
-      const H = decodedImage.height;
-
-      console.log(`Image dimensions: ${W}x${H}, cropping ${physicalCount} sections from arrangement: ${arrangement}`);
-
-      type CropBox = { x: number; y: number; w: number; h: number };
-
-      function getCropSections(arr: string, count: number, w: number, h: number): CropBox[] {
-        const n = Math.max(1, count);
-        
-        if (arr.startsWith("front_back_")) {
-          const cols = Math.max(1, Math.floor(n / 2));
-          const topH = Math.floor(h / 2);
-          const colW = Math.floor(w / cols);
-          return Array.from({ length: cols }, (_, i) => ({
-            x: i * colW,
-            y: 0,
-            w: i === cols - 1 ? w - i * colW : colW,
-            h: topH,
-          }));
-        }
-        
-        if (arr.startsWith("horizontal_") || arr === "horizontal") {
-          const colW = Math.floor(w / n);
-          return Array.from({ length: n }, (_, i) => ({
-            x: i * colW,
-            y: 0,
-            w: i === n - 1 ? w - i * colW : colW,
-            h: h,
-          }));
-        }
-
-        if (arr.startsWith("vertical_") || arr === "vertical") {
-          const rowH = Math.floor(h / n);
-          return Array.from({ length: n }, (_, i) => ({
-            x: 0,
-            y: i * rowH,
-            w: w,
-            h: i === n - 1 ? h - i * rowH : rowH,
-          }));
-        }
-
-        if (arr.startsWith("grid_")) {
-          const parts = arr.split('_')[1].split('x');
-          const rows = parseInt(parts[0]) || 2;
-          const cols = parseInt(parts[1]) || 2;
-          const rowH = Math.floor(h / rows);
-          const colW = Math.floor(w / cols);
-          const grids = [];
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              grids.push({
-                x: c * colW,
-                y: r * rowH,
-                w: c === cols - 1 ? w - c * colW : colW,
-                h: r === rows - 1 ? h - r * rowH : rowH,
-              });
-            }
+      // Filter out duplicate/back views only when a front view of the same colour is present in the batch
+      const hasAnyFront = rawItems.some((it) => String(it?.view || "front").toLowerCase() === "front");
+      const validItems = rawItems.filter((it) => {
+        const view = String(it?.view || "front").toLowerCase();
+        if (hasAnyFront && view === "back" && rawItems.length > 1) return false;
+        if (Array.isArray(it?.box_2d) && it.box_2d.length === 4 && rawItems.length > 1) {
+          const [ymin, xmin, ymax, xmax] = it.box_2d.map(Number);
+          const boxW = xmax - xmin;
+          const boxH = ymax - ymin;
+          // Reject degenerate slivers (< 12% width or < 18% height)
+          if (!Number.isFinite(boxW) || !Number.isFinite(boxH) || boxW < 120 || boxH < 180) {
+            console.warn(`[decompose-image] Skipping sliver box_2d for "${it.name}": [${it.box_2d.join(',')}]`);
+            return false;
           }
-          return grids.slice(0, n);
         }
+        return true;
+      });
 
-        return [{ x: 0, y: 0, w: w, h: h }];
+      const effectiveItems = validItems.length > 0 ? validItems : (rawItems.slice(0, 1).length > 0 ? rawItems.slice(0, 1) : [{
+        name: declaredColors[imgIdx] || productCategory || "Primary",
+        garmentType: productCategory || "Product",
+        confidence: 92,
+        view: "front",
+      }]);
+
+      // Single item in this uploaded image: no need to crop full image — use clean original URL directly!
+      if (effectiveItems.length === 1 && (physicalCount <= 1 || arrangement === "single")) {
+        const item = effectiveItems[0];
+        const colorName = String(item.name || declaredColors[imgIdx] || "Default").trim();
+        const garmentType = String(item.garmentType || productCategory || "Product").trim();
+        variants.push({
+          url: srcUrl,
+          details: {
+            variationId: variants.length + 1,
+            name: `${colorName} ${garmentType}`.trim(),
+            primaryColor: colorName,
+            sourceImageColor: colorName,
+            garmentType,
+            confidence: Number(item.confidence) || 94,
+            view: "Front",
+            sourceImageIndex: imgIdx,
+          }
+        });
+        continue;
       }
 
-      const sections = getCropSections(arrangement, physicalCount, W, H);
-      const countToProcess = Math.max(detectedItems.length, sections.length);
-      console.log(`Generated ${sections.length} crop sections, processing ${countToProcess} variations`);
+      // Composite collage inside this image: decode & crop each valid item
+      try {
+        const imgRes = await fetch(srcUrl, { signal: AbortSignal.timeout(15000) });
+        if (!imgRes.ok) throw new Error(`HTTP ${imgRes.status} fetching ${srcUrl}`);
+        const imgBuffer = new Uint8Array(await imgRes.arrayBuffer());
+        const decodedImage = await Image.decode(imgBuffer);
+        const W = decodedImage.width;
+        const H = decodedImage.height;
+        const fallbackSections = getCropSections(arrangement, effectiveItems.length, W, H);
 
-      for (let i = 0; i < countToProcess; i++) {
-        const itemMeta = detectedItems[i] || { name: `Color ${i + 1}`, garmentType: "Garment", confidence: 90 };
-        let section: CropBox;
+        for (let i = 0; i < effectiveItems.length; i++) {
+          const itemMeta = effectiveItems[i];
+          let section: CropBox;
+          if (Array.isArray(itemMeta.box_2d) && itemMeta.box_2d.length === 4) {
+            const [ymin, xmin, ymax, xmax] = itemMeta.box_2d.map(Number);
+            const x = Math.max(0, Math.min(W - 1, Math.round((xmin / 1000) * W)));
+            const y = Math.max(0, Math.min(H - 1, Math.round((ymin / 1000) * H)));
+            const w = Math.max(Math.round(W * 0.14), Math.min(W - x, Math.round(((xmax - xmin) / 1000) * W)));
+            const h = Math.max(Math.round(H * 0.2), Math.min(H - y, Math.round(((ymax - ymin) / 1000) * H)));
+            section = { x, y, w, h };
+          } else {
+            section = fallbackSections[i] || fallbackSections[0] || { x: 0, y: 0, w: W, h: H };
+          }
 
-        if (Array.isArray(itemMeta.box_2d) && itemMeta.box_2d.length === 4) {
-          const [ymin, xmin, ymax, xmax] = itemMeta.box_2d;
-          const x = Math.max(0, Math.min(W - 1, Math.round((xmin / 1000) * W)));
-          const y = Math.max(0, Math.min(H - 1, Math.round((ymin / 1000) * H)));
-          const w = Math.max(20, Math.min(W - x, Math.round(((xmax - xmin) / 1000) * W)));
-          const h = Math.max(20, Math.min(H - y, Math.round(((ymax - ymin) / 1000) * H)));
-          section = { x, y, w, h };
-          console.log(`Using vision box_2d for item ${i + 1} (${itemMeta.name}): [${ymin}, ${xmin}, ${ymax}, ${xmax}] → x:${x}, y:${y}, w:${w}, h:${h}`);
-        } else {
-          section = sections[i] || sections[0] || { x: 0, y: 0, w: W, h: H };
-        }
-
-        let croppedUrl = imageUrl;
-
-        if (section.w > 20 && section.h > 20) {
+          let croppedUrl = srcUrl;
           try {
             const cropX = Math.max(0, Math.min(W - 1, section.x));
             const cropY = Math.max(0, Math.min(H - 1, section.y));
             const cropW = Math.max(1, Math.min(W - cropX, section.w));
             const cropH = Math.max(1, Math.min(H - cropY, section.h));
-
             const cropped = decodedImage.clone().crop(cropX, cropY, cropW, cropH);
-            
+
             if (cropped.width < 256 || cropped.height < 256) {
               const scale = Math.max(256 / cropped.width, 256 / cropped.height);
-              const targetW = Math.max(256, Math.round(cropped.width * scale));
-              const targetH = Math.max(256, Math.round(cropped.height * scale));
-              cropped.resize(targetW, targetH);
+              cropped.resize(Math.max(256, Math.round(cropped.width * scale)), Math.max(256, Math.round(cropped.height * scale)));
             }
 
             const pngBuffer = await cropped.encode(1);
-
-            // Deterministic path based on cacheKey to prevent duplicate orphaned files on retries
-            const fileName = `decomposed/${cacheKey}_v${i + 1}.png`;
+            const fileName = `decomposed/${cacheKey}_img${imgIdx + 1}_v${i + 1}.png`;
             const { error: uploadError } = await supabase.storage
               .from("ugc-assets")
               .upload(fileName, pngBuffer, { contentType: "image/png", upsert: true });
 
             if (!uploadError) {
               croppedUrl = supabase.storage.from("ugc-assets").getPublicUrl(fileName).data.publicUrl;
-              console.log(`Cropped variation ${i + 1} (${itemMeta.name}): x=${section.x} y=${section.y} w=${section.w} h=${section.h} → ${croppedUrl}`);
             }
           } catch (cropErr) {
-            console.warn(`Crop failed for section ${i + 1}:`, cropErr);
+            console.warn(`[decompose-image] Crop failed for img ${imgIdx + 1} item ${i + 1}:`, cropErr);
           }
+
+          const colorName = String(itemMeta.name || `Color ${variants.length + 1}`).trim();
+          const garmentType = String(itemMeta.garmentType || productCategory || "Garment").trim();
+          variants.push({
+            url: croppedUrl,
+            details: {
+              variationId: variants.length + 1,
+              name: `${colorName} ${garmentType}`.trim(),
+              primaryColor: colorName,
+              sourceImageColor: colorName,
+              garmentType,
+              confidence: Number(itemMeta.confidence) || 94,
+              view: "Front",
+              sourceImageIndex: imgIdx,
+              section,
+            }
+          });
         }
-
-        variants.push({
-          url: croppedUrl,
-          details: {
-            variationId: variants.length + 1,
-            name: `${itemMeta.name} ${itemMeta.garmentType || "Garment"}`,
-            primaryColor: itemMeta.name,
-            garmentType: itemMeta.garmentType || "Garment",
-            confidence: itemMeta.confidence || 95,
-            view: "Front",
-            section: { x: section.x, y: section.y, w: section.w, h: section.h },
-          }
-        });
-      }
-
-      analysisResult.distinctColorCount = variants.length;
-      analysisResult.garments = variants.map(v => v.details);
-
-    } catch (e) {
-      console.error("Cropping engine fallback:", e);
-      if (detectedItems.length > 0) {
-        variants = detectedItems.map((item: any, i: number) => ({
-          url: imageUrl,
-          details: {
-            variationId: i + 1,
-            name: `${item.name} ${item.garmentType || "Garment"}`,
-            primaryColor: item.name,
-            garmentType: item.garmentType || "Garment",
-            confidence: item.confidence || 90,
-            view: "Front",
-          }
-        }));
-        analysisResult.distinctColorCount = variants.length;
-        analysisResult.garments = variants.map((v: any) => v.details);
-      } else {
-        variants.push({ url: imageUrl, details: analysisResult.garments?.[0] || {} });
+      } catch (decodeErr) {
+        // E.g. WebP or unreadable collage format: preserve the detected colour metadata on the original image URL
+        console.warn(`[decompose-image] Image decode fallback for ${srcUrl}:`, decodeErr);
+        for (const itemMeta of effectiveItems) {
+          const colorName = String(itemMeta.name || declaredColors[imgIdx] || `Color ${variants.length + 1}`).trim();
+          const garmentType = String(itemMeta.garmentType || productCategory || "Garment").trim();
+          variants.push({
+            url: srcUrl,
+            details: {
+              variationId: variants.length + 1,
+              name: `${colorName} ${garmentType}`.trim(),
+              primaryColor: colorName,
+              sourceImageColor: colorName,
+              garmentType,
+              confidence: Number(itemMeta.confidence) || 90,
+              view: "Front",
+              sourceImageIndex: imgIdx,
+            }
+          });
+        }
       }
     }
 
-    // Save to Cache
+    // Deduplicate identical (color + same URL) entries (e.g. front + back uploaded separately for the same colour)
+    const dedupedVariants: any[] = [];
+    const seenColorKey = new Set<string>();
+    for (const v of variants) {
+      const cKey = canonicalColorKey(v.details?.primaryColor || "");
+      const compositeKey = cKey ? `${cKey}` : `${v.url}`;
+      if (allImageUrls.length > 1 && cKey && seenColorKey.has(compositeKey)) {
+        // Keep distinct photos only if total declared colors is <= existing count? Wait: if 5 photos depict 2 colours,
+        // deduplicating duplicate photos of the exact same colour keeps generation focused on the true colour variants.
+        console.log(`[decompose-image] Deduplicating extra angle for colour "${v.details?.primaryColor}" (${v.url})`);
+        continue;
+      }
+      if (cKey) seenColorKey.add(compositeKey);
+      dedupedVariants.push(v);
+    }
+
+    let finalVariants = dedupedVariants.length > 0 ? dedupedVariants : [{
+      url: allImageUrls[0],
+      details: {
+        variationId: 1,
+        name: productName || productCategory || "Primary Variation",
+        primaryColor: declaredColors[0] || "Original",
+        sourceImageColor: declaredColors[0] || "Original",
+        garmentType: productCategory || "Product",
+        confidence: 90,
+        view: "Front",
+      }
+    }];
+
+    // If product has multiple declared colours in DB (e.g., ["Black", "Red", "Light Blue", "Navy"])
+    // and only a subset were physically photographed in the image(s), generate explicit colour-override variants
+    // so EVERY declared colour variation is processed rather than silently dropped!
+    if (declaredColors.length > 1) {
+      const baseVariant = finalVariants[0];
+      const baseType = baseVariant?.details?.garmentType || productCategory || "Product";
+      const enriched: any[] = [...finalVariants];
+
+      for (const declColor of declaredColors) {
+        const alreadyCovered = enriched.some((v) =>
+          colorMatches(v.details?.primaryColor || "", declColor)
+        );
+        if (!alreadyCovered) {
+          enriched.push({
+            url: baseVariant.url,
+            details: {
+              variationId: enriched.length + 1,
+              name: `${declColor} ${baseType}`.trim(),
+              primaryColor: declColor,
+              targetColorOverride: declColor,
+              sourceImageColor: baseVariant.details?.sourceImageColor || baseVariant.details?.primaryColor || "",
+              garmentType: baseType,
+              confidence: 92,
+              view: "Front",
+              isRecolorVariant: true,
+            }
+          });
+        }
+      }
+      finalVariants = enriched.map((v, idx) => ({
+        ...v,
+        details: { ...v.details, variationId: idx + 1 },
+      }));
+    }
+
+    const summaryAnalysis = {
+      ...(analyses[0] || {}),
+      sourceImageCount: allImageUrls.length,
+      distinctColorCount: finalVariants.length,
+      garments: finalVariants.map((v) => v.details),
+    };
+
     await supabase.from("ugc_cache").upsert({
       cache_key: cacheKey,
       metadata: {
-        analysis: analysisResult,
-        variants: variants,
-        timestamp: new Date().toISOString()
+        analysis: summaryAnalysis,
+        variants: finalVariants,
+        timestamp: new Date().toISOString(),
       }
     });
 
     return new Response(JSON.stringify({
       success: true,
-      analysis: analysisResult,
-      variants: variants
+      analysis: summaryAnalysis,
+      variants: finalVariants,
     }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
   } catch (error: any) {
     console.error("Decomposition error:", error);
-    return new Response(JSON.stringify({ 
+    return new Response(JSON.stringify({
       error: error.message || "Failed to decompose image",
-      status: error.status || 500
+      status: error.status || 500,
     }), {
       status: error.status || 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" }
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
 });
