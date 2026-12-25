@@ -8,13 +8,13 @@ import {
   ShieldCheck, Zap, TrendingUp, Users, Globe, CheckCircle2, 
   Coins, Megaphone, Package, ShoppingBag, Tag, Percent, 
   Truck, Phone, Mail, Heart, Facebook, Instagram, Store, Headphones, CreditCard,
-  UserPlus, ArrowRight
+  UserPlus, ArrowRight, Boxes
 } from "lucide-react";
 import { getRedirectUrl } from "@/lib/app-mode";
 
 interface PortalAuthLayoutProps {
   children: React.ReactNode;
-  mode: "vendor" | "agent";
+  mode: "vendor" | "agent" | "wholesaler";
   formMode: "login" | "signup" | "forgot" | "reset";
   setFormMode: (mode: "login" | "signup" | "forgot" | "reset") => void;
   mobileShowForm: boolean;
@@ -125,6 +125,48 @@ const layoutContent = {
       desc1: "We verify all vendors and maintain the highest",
       desc2: "standards to protect our customers and partners."
     }
+  },
+  wholesaler: {
+    badge: "Wholesale & Reseller Portal",
+    heading: "Source bulk inventory at reseller pricing.",
+    description: "Access FSC's dedicated wholesale catalogue — brand-new units, cartons, dozens and sealed second-hand bales with transparent pricing and direct bank transfer settlement.",
+    features: [
+      {
+        icon: Boxes,
+        title: "Dedicated Wholesale Units",
+        desc: "Order by dozen, carton, box, bale, metre, kg or litre with clear MOQ and conversion specs."
+      },
+      {
+        icon: ShieldCheck,
+        title: "Verified Reseller Access",
+        desc: "Approved Business Development accounts with protected wholesale pricing and stock reservations."
+      },
+      {
+        icon: CreditCard,
+        title: "Direct Bank Transfer",
+        desc: "Transfer directly to FSC with your unique order reference and track Finance verification live."
+      },
+      {
+        icon: Truck,
+        title: "Synchronized Fulfilment",
+        desc: "Coordinated picking, packing, condition checks and courier handoff once funds clear."
+      }
+    ],
+    footerHighlights: [
+      { icon: ShoppingBag, title: "Brand-New & Bales", desc: "Separate commercial streams for new lines and sealed bales." },
+      { icon: Tag, title: "Clear Unit Pricing", desc: "Unit pricing, MOQ, increments and VAT status shown upfront." },
+      { icon: CreditCard, title: "Bank Proof Tracking", desc: "Upload bank transfer receipts and track verification status." },
+      { icon: Truck, title: "Reseller Support", desc: "Dedicated Wholesale & Reseller Sales Officer assistance." }
+    ],
+    contactInfo: {
+      phone: "+265 997 128 899",
+      email: "wholesale@forgivensc.com"
+    },
+    trustSeal: {
+      title: "Verified. Structured. Built for Scale.",
+      desc1: "Business Development approves every reseller account",
+      desc2: "and Finance independently confirms every bank receipt."
+    }
   }
 };
 
@@ -137,7 +179,7 @@ export default function PortalAuthLayout({
   setMobileShowForm
 }: PortalAuthLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const data = layoutContent[mode];
+  const data = layoutContent[mode] as any;
   const isAgent = mode === "agent";
 
   return (
@@ -166,7 +208,7 @@ export default function PortalAuthLayout({
             className={`flex items-center gap-1.5 border ${isAgent ? 'border-[#3c1c4b]/20 text-[#3c1c4b]' : 'border-[#1c2c5b]/20 text-[#1c2c5b]'} px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-white shadow-sm transition-all`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>{isAgent ? "Agent Portal" : "Vendor Portal"}</span>
+            <span>{isAgent ? "Agent Portal" : mode === "wholesaler" ? "Wholesale Portal" : "Vendor Portal"}</span>
           </button>
           
           <button 
@@ -233,8 +275,8 @@ export default function PortalAuthLayout({
           {/* Mobile-only Badge (placed inside the scroll content) */}
           <div className="lg:hidden mb-4">
             <span className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-[10px] font-black tracking-wider uppercase ${isAgent ? 'bg-[#3c1c4b] text-white' : 'bg-[#f8f5fa] border border-maroon/10 text-maroon'}`}>
-              {isAgent ? <Users className="w-3.5 h-3.5 text-gold" /> : <Store className="w-3.5 h-3.5 text-maroon" />}
-              {isAgent ? "SALES AGENTS PROGRAM" : "VENDOR PORTAL"}
+              {isAgent ? <Users className="w-3.5 h-3.5 text-gold" /> : mode === "wholesaler" ? <Boxes className="w-3.5 h-3.5 text-maroon" /> : <Store className="w-3.5 h-3.5 text-maroon" />}
+              {isAgent ? "SALES AGENTS PROGRAM" : mode === "wholesaler" ? "WHOLESALE & RESELLER PORTAL" : "VENDOR PORTAL"}
             </span>
           </div>
 
@@ -246,6 +288,10 @@ export default function PortalAuthLayout({
                   TURN YOUR <br className="hidden sm:inline" />
                   PHONE INTO <br className="hidden sm:inline" />
                   <span className="text-maroon lg:text-gold">INCOME.</span>
+                </>
+              ) : mode === "wholesaler" ? (
+                <>
+                  Source wholesale stock <span className="text-maroon">at scale.</span>
                 </>
               ) : (
                 <>
@@ -368,7 +414,7 @@ export default function PortalAuthLayout({
                   </div>
                   <div className="text-left">
                     <div className="text-xs font-black tracking-wider uppercase">APPLY NOW</div>
-                    <div className="text-[10px] text-white/80">Become an {isAgent ? "Agent" : "Vendor"}</div>
+                    <div className="text-[10px] text-white/80">Become a{isAgent ? "n Agent" : mode === "wholesaler" ? " Wholesaler" : " Vendor"}</div>
                   </div>
                 </div>
                 <ArrowRight className="w-5 h-5" />
@@ -388,7 +434,7 @@ export default function PortalAuthLayout({
                   </div>
                   <div className="text-left">
                     <div className="text-xs font-black tracking-wider uppercase">
-                      {isAgent ? "AGENT SIGN IN" : "VENDOR SIGN IN"}
+                      {isAgent ? "AGENT SIGN IN" : mode === "wholesaler" ? "WHOLESALER SIGN IN" : "VENDOR SIGN IN"}
                     </div>
                     <div className="text-[10px] text-neutral-500">I already have an account</div>
                   </div>
@@ -427,12 +473,12 @@ export default function PortalAuthLayout({
         {/* Auth Column (Right Column) */}
         <div className={`${mobileShowForm ? 'flex w-full' : 'hidden lg:flex'} flex-1 flex flex-col items-center justify-center p-4 sm:p-6 lg:p-12 relative min-h-[calc(100vh-80px)] lg:min-h-screen ${isAgent ? 'bg-[#f4f3f6]' : 'bg-[#fbfcff]'}`}>
           
-          {/* Top header navigation for desktop vendor mode */}
+          {/* Top header navigation for desktop vendor/wholesaler mode */}
           {!isAgent && (
             <div className="hidden lg:flex absolute top-10 right-12">
               <Link to="/auth" className="flex items-center gap-2 border border-maroon/20 hover:border-maroon px-5 py-2 rounded-full text-xs font-bold text-maroon bg-white shadow-sm transition-all">
-                <Store className="w-4 h-4" />
-                <span>Vendor Portal</span>
+                {mode === "wholesaler" ? <Boxes className="w-4 h-4" /> : <Store className="w-4 h-4" />}
+                <span>{mode === "wholesaler" ? "Wholesale Portal" : "Vendor Portal"}</span>
               </Link>
             </div>
           )}

@@ -61,9 +61,10 @@ export function usePortfolioIntelligence(timeRangeDays: number) {
       const { data: ordersData, error: ordersError } = await supabase
         .from("orders")
         .select(
-          "id, total, status, created_at, items, customer_id, customer_phone, agent_id, attributed_agent_id, agent_commission_total, total_vendor_cost, fsc_markup_total, cac_total, packaging_total, logistics_total, payment_provision_total, vat_equivalent_total, output_vat_liability, additional_ordinary_revenue, net_fsc_contribution, loyalty_discount_total, actual_packaging_cost, actual_gateway_fee, is_demo"
+          "id, total, status, created_at, items, customer_id, customer_phone, agent_id, attributed_agent_id, agent_commission_total, total_vendor_cost, fsc_markup_total, cac_total, packaging_total, logistics_total, payment_provision_total, vat_equivalent_total, output_vat_liability, additional_ordinary_revenue, net_fsc_contribution, loyalty_discount_total, actual_packaging_cost, actual_gateway_fee, is_demo, order_type"
         )
         .in("status", ["paid", "confirmed", "processing", "shipped", "delivered"])
+        .neq("order_type", "wholesale")
         .gte("created_at", cutoffDate.toISOString());
 
       if (ordersError) throw ordersError;

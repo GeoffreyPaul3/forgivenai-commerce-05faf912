@@ -347,7 +347,7 @@ const SettingsPage = () => {
   };
 
 
-  const handleApprove = async (userId: string, role: "vendor" | "agent") => {
+  const handleApprove = async (userId: string, role: "vendor" | "agent" | "wholesaler") => {
     const { data: { user } } = await supabase.auth.getUser();
     const { error } = await supabase.from("profiles").update({ status: "approved", role }).eq("id", userId);
     if (error) {
@@ -723,13 +723,13 @@ const SettingsPage = () => {
                       {/* Action buttons */}
                       <div className="flex gap-2 flex-wrap">
                         <Button
-                          onClick={() => handleApprove(user.id, user.role === "agent" ? "agent" : "vendor")}
+                          onClick={() => handleApprove(user.id, user.role === "agent" ? "agent" : user.role === "wholesaler" ? "wholesaler" : "vendor")}
                           variant="outline"
                           size="sm"
                           className="flex-1 gap-1.5 border-emerald-500/30 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
                         >
                           <Check className="w-3 h-3" />
-                          Approve as {user.role === "agent" ? "Agent" : "Vendor"}
+                          Approve as {user.role === "agent" ? "Agent" : user.role === "wholesaler" ? "Wholesaler" : "Vendor"}
                         </Button>
                         {user.role !== "agent" && (
                           <Button
@@ -751,6 +751,17 @@ const SettingsPage = () => {
                           >
                             <Check className="w-3 h-3" />
                             Approve as Vendor
+                          </Button>
+                        )}
+                        {user.role !== "wholesaler" && (
+                          <Button
+                            onClick={() => handleApprove(user.id, "wholesaler")}
+                            variant="outline"
+                            size="sm"
+                            className="flex-1 gap-1.5 border-amber-500/30 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+                          >
+                            <Check className="w-3 h-3" />
+                            Approve as Wholesaler
                           </Button>
                         )}
                         <Button
@@ -1099,6 +1110,14 @@ const SettingsPage = () => {
                   className={`flex-1 ${addUserForm.role === 'agent' ? 'bg-primary/10 text-primary border-primary/50' : 'border-border text-muted-foreground'}`}
                 >
                   Agent
+                </Button>
+                <Button
+                  type="button"
+                  variant={addUserForm.role === 'wholesaler' ? "default" : "outline"}
+                  onClick={() => setAddUserForm({...addUserForm, role: 'wholesaler'})}
+                  className={`flex-1 ${addUserForm.role === 'wholesaler' ? 'bg-amber-500/15 text-amber-600 border-amber-500/50' : 'border-border text-muted-foreground'}`}
+                >
+                  Wholesaler
                 </Button>
               </div>
             </div>

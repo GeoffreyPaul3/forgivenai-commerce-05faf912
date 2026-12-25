@@ -46,6 +46,10 @@ import VendorProductsPage from "./dashboard/vendor/VendorProductsPage";
 import VendorOrdersPage from "./dashboard/vendor/VendorOrdersPage";
 import VendorPerformancePage from "./dashboard/vendor/VendorPerformancePage";
 import VendorPayoutsPage from "./dashboard/vendor/VendorPayoutsPage";
+import WholesalersPage from "./dashboard/WholesalersPage";
+import WholesalerDashboard from "./dashboard/wholesaler/WholesalerDashboard";
+import WholesaleCatalogPage from "./dashboard/wholesaler/WholesaleCatalogPage";
+import WholesalerOrdersPage from "./dashboard/wholesaler/WholesalerOrdersPage";
 import CourierOperationsDashboard from "./dashboard/CourierOperationsDashboard";
 
 const menuItems = [
@@ -556,6 +560,11 @@ const pageTitles: Record<string, string> = {
   "/dashboard/courier": "Courier Operations",
   "/dashboard/agents": "Agents",
   "/dashboard/vendors": "Vendors",
+  "/dashboard/wholesalers": "Wholesale & Resellers",
+  "/dashboard/wholesaler-portal": "Wholesale Portal",
+  "/dashboard/wholesaler/catalog": "Wholesale Catalogue",
+  "/dashboard/wholesaler/orders": "My Wholesale Orders",
+  "/dashboard/wholesaler/claims": "Claims & Support",
   "/dashboard/vendor-portal": "Vendor Portal",
   "/dashboard/vendor/products": "My Products",
   "/dashboard/vendor/orders": "Orders",
@@ -579,6 +588,7 @@ import { getAppMode } from "@/lib/app-mode";
 import AdminLayout from "@/components/layout/AdminLayout";
 import VendorLayout from "@/components/layout/VendorLayout";
 import AgentLayout from "@/components/layout/AgentLayout";
+import WholesalerLayout from "@/components/layout/WholesalerLayout";
 
 const DashboardPage = () => {
   const location = useLocation();
@@ -590,6 +600,7 @@ const DashboardPage = () => {
       <Route index element={
         appMode === "agent" ? <AgentDashboard /> : 
         appMode === "vendor" ? <VendorDashboard /> : 
+        appMode === "wholesaler" ? <WholesalerDashboard /> :
         <OverviewPage />
       } />
       <Route path="workspace/*" element={<EnterpriseAdminPortal />} />
@@ -601,6 +612,11 @@ const DashboardPage = () => {
       <Route path="courier" element={<CourierOperationsDashboard />} />
       <Route path="agents" element={<AgentsPage />} />
       <Route path="vendors" element={<VendorsPage />} />
+      <Route path="wholesalers" element={<WholesalersPage />} />
+      <Route path="wholesaler-portal" element={<WholesalerDashboard />} />
+      <Route path="wholesaler/catalog" element={<WholesaleCatalogPage />} />
+      <Route path="wholesaler/orders" element={<WholesalerOrdersPage defaultTab="orders" />} />
+      <Route path="wholesaler/claims" element={<WholesalerOrdersPage defaultTab="claims" />} />
       <Route path="vendors/:id/analytics" element={<VendorPerformancePage />} />
       <Route path="vendor-portal" element={<VendorDashboard />} />
       <Route path="vendor/products" element={<VendorProductsPage />} />
@@ -628,6 +644,10 @@ const DashboardPage = () => {
 
   if (appMode === "agent") {
     return <AgentLayout title={title}>{mainContent}</AgentLayout>;
+  }
+
+  if (appMode === "wholesaler") {
+    return <WholesalerLayout title={title}>{mainContent}</WholesalerLayout>;
   }
 
   return <AdminLayout title={title}>{mainContent}</AdminLayout>;

@@ -60,6 +60,7 @@ const OrdersPage = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [orderTypeFilter, setOrderTypeFilter] = useState("all");
   const [showAdd, setShowAdd] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -144,13 +145,14 @@ const OrdersPage = () => {
   });
 
   const { data: orders, isLoading } = useQuery({
-    queryKey: ["orders", search, statusFilter, profile?.role, vendorId, agentId, myProducts],
+    queryKey: ["orders", search, statusFilter, orderTypeFilter, profile?.role, vendorId, agentId, myProducts],
     enabled: !!profile,
     queryFn: async () => {
       let q = supabase.from("orders").select("*").order("created_at", { ascending: false });
       
-      if (search) q = q.or(`customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%`);
+      if (search) q = q.or(`customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%,reseller_name.ilike.%${search}%,order_reference.ilike.%${search}%`);
       if (statusFilter !== "all") q = q.eq("status", statusFilter);
+      if (orderTypeFilter !== "all") q = (q as any).eq("order_type", orderTypeFilter);
       
       if (profile?.role === "agent") {
         if (!agentId) return [];
@@ -280,8 +282,16 @@ const OrdersPage = () => {
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <Input placeholder="Search by name or phone..." value={search} onChange={e => setSearch(e.target.value)} className="pl-10" />
+          <Input placeholder="Search by name, phone, reseller, or reference..." value={search} onChange={e => setSearch(e.target.value)} className="pl-10" />
         </div>
+        <Select value={orderTypeFilter} onValueChange={setOrderTypeFilter}>
+          <SelectTrigger className="w-[200px]"><SelectValue placeholder="Order Type" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Order Types</SelectItem>
+            <SelectItem value="wholesale">Wholesale / Reseller</SelectItem>
+            <SelectItem value="retail">Retail / Individual</SelectItem>
+          </SelectContent>
+        </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
           <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -297,24 +307,54 @@ const OrdersPage = () => {
         <div className="space-y-3">{[1, 2, 3].map(i => <div key={i} className="h-20 rounded-xl border animate-pulse bg-card" />)}</div>
       ) : (
         <div className="space-y-3">
-          {orders?.map(order => (
+          {orders?.map((order: any) => {
+            const isWholesale = order.order_type === "wholesale";
+            return (
             <div key={order.id} className="rounded-xl border border-border bg-card p-4 hover:border-gold/20 transition-colors cursor-pointer" onClick={() => setSelectedOrder(order)}>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h4 className="font-heading text-sm font-semibold">{order.customer_name || "Unknown Customer"}</h4>
-                  <p className="text-xs text-muted-foreground font-body">
-                    {order.customer_phone || order.customer_email || "No contact"} • {order.channel} 
-                    {(() => {
-                      const src = getOrderSource(order, vendorProducts);
-                      if (src === "agent")  return " • Agent Referral";
-                      if (src === "vendor") return " • Vendor Product";
-                      return " • In-house";
-                    })()} • {new Date(order.created_at).toLocaleDateString()}
-                  </p>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="font-heading text-sm font-semibold">
+                      {isWholesale ? (order.reseller_name || order.customer_name || "Reseller") : (order.customer_name || "Unknown Customer")}
+                    </h4>
+                    <Badge
+                      variant="outline"
+                      className={
+                        isWholesale
+                          ? "text-[10px] font-bold bg-amber-500/10 text-amber-700 border-amber-500/30"
+                          : "text-[10px] font-bold bg-slate-500/10 text-slate-700 border-slate-500/20"
+                      }
+                    >
+                      {isWholesale ? "Wholesale / Reseller" : "Retail / Individual"}
+                    </Badge>
+                    {order.order_reference && (
+                      <span className="text-[10px] font-mono text-muted-foreground">#{order.order_reference}</span>
+                    )}
+                  </div>
+                  {isWholesale ? (
+                    <p className="text-xs text-muted-foreground font-body mt-0.5">
+                      {order.wholesale_product_type === "second_hand_bale" ? "Second-Hand Bale" : "Brand-New Stock"} •{" "}
+                      {order.wholesale_quantity || 1} {order.selling_unit || "unit"} •{" "}
+                      Pay: <strong className="capitalize">{(order.payment_status || "pending").replace("_", " ")}</strong> •{" "}
+                      {order.packing_released ? "Packing Released" : "Packing Held"} •{" "}
+                      Assigned: {order.assigned_staff_name || "Wholesale Officer"} •{" "}
+                      {new Date(order.created_at).toLocaleDateString()}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground font-body">
+                      {order.customer_phone || order.customer_email || "No contact"} • {order.channel} 
+                      {(() => {
+                        const src = getOrderSource(order, vendorProducts);
+                        if (src === "agent")  return " • Agent Referral";
+                        if (src === "vendor") return " • Vendor Product";
+                        return " • In-house";
+                      })()} • {new Date(order.created_at).toLocaleDateString()}
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
                   {/* Confirmation delay flag */}
-                  {(() => {
+                  {!isWholesale && (() => {
                     const delay = getConfirmDelay(order);
                     if (!delay || delay.state === "ok") return null;
                     return (
@@ -333,7 +373,8 @@ const OrdersPage = () => {
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
           {(!orders || orders.length === 0) && (
             <div className="text-center py-12 text-muted-foreground font-body">
               <Package className="w-8 h-8 mx-auto mb-3" />
@@ -410,14 +451,25 @@ const OrdersPage = () => {
                       <DollarSign className="w-3 h-3" /> Order Value
                     </p>
                     <p className="font-black text-2xl text-primary">{selectedOrder.currency} {selectedOrder.total.toLocaleString()}</p>
-                     <p className="text-[10px] text-muted-foreground font-black uppercase tracking-tighter mt-1">{selectedOrder.channel} channel {(() => {
-                        const src = getOrderSource(selectedOrder, vendorProducts);
-                        if (src === "agent")  return " • Agent Referral";
-                        if (src === "vendor") return " • Vendor Product";
-                        return " • In-house";
-                      })()}</p>
+                     <p className="text-[10px] text-muted-foreground font-black uppercase tracking-tighter mt-1">
+                      {(selectedOrder as any).order_type === "wholesale"
+                        ? `Wholesale / Reseller • Ref ${(selectedOrder as any).order_reference || ""} • Pay: ${(selectedOrder as any).payment_status || "pending"}`
+                        : `${selectedOrder.channel} channel ${(() => {
+                            const src = getOrderSource(selectedOrder, vendorProducts);
+                            if (src === "agent")  return " • Agent Referral";
+                            if (src === "vendor") return " • Vendor Product";
+                            return " • In-house";
+                          })()}`
+                      }
+                     </p>
                   </div>
                 </div>
+
+                {(selectedOrder as any).order_type === "wholesale" && !(selectedOrder as any).packing_released && (
+                  <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800">
+                    <strong>Wholesale Fulfilment Hold:</strong> This order requires confirmed Finance bank verification and Operations stock confirmation before packing release.
+                  </div>
+                )}
 
                 <div className="space-y-4">
                   <label className="text-[10px] font-black text-muted-foreground uppercase tracking-widest px-2">Ordered Items</label>

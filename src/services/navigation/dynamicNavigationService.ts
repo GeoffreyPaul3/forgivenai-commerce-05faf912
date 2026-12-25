@@ -15,6 +15,7 @@ import {
   Package,
   FileText,
   Sparkles,
+  Boxes,
   LucideIcon,
 } from "lucide-react";
 import { getVisibleApplications } from "@/services/registries/applicationRegistry";
@@ -57,6 +58,7 @@ export const ICON_MAP: Record<string, LucideIcon> = {
   Package,
   FileText,
   Sparkles,
+  Boxes,
 };
 
 /**

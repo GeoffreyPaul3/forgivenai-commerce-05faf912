@@ -86,6 +86,11 @@ serve(async (req) => {
     const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY');
     if (RESEND_API_KEY) {
       try {
+        const portalName = role === 'wholesaler'
+          ? 'Wholesaler / Reseller Portal'
+          : role === 'agent'
+          ? 'Sales Agent Portal'
+          : 'Vendor Portal';
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: {
@@ -95,12 +100,12 @@ serve(async (req) => {
           body: JSON.stringify({
             from: Deno.env.get('RESEND_FROM_EMAIL') || 'Forgiven Shopping Centre <onboarding@resend.dev>',
             to: [email],
-            subject: 'Welcome to Forgiven Shopping Centre!',
+            subject: `Welcome to Forgiven Shopping Centre — ${portalName}`,
             html: `
               <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #eee; rounded: 10px;">
                 <h1 style="color: #f97316;">Welcome to the Platform!</h1>
                 <p>Hello ${business_name || full_name || 'Partner'},</p>
-                <p>Your vendor account has been successfully created. You can now access your dashboard to manage your products and orders.</p>
+                <p>Your ${portalName.toLowerCase()} account has been successfully created. You can now access your dashboard.</p>
                 
                 <div style="background: #f3f4f6; padding: 20px; border-radius: 8px; margin: 20px 0;">
                   <h3 style="margin-top: 0;">Your Login Credentials:</h3>
@@ -108,7 +113,7 @@ serve(async (req) => {
                   <p><strong>Temporary Password:</strong> ${password}</p>
                 </div>
                 
-                <p>Please log in here: <a href="${Deno.env.get('PUBLIC_URL') || 'https://forgiven.ai'}/dashboard">Vendor Dashboard</a></p>
+                <p>Please log in here: <a href="${Deno.env.get('PUBLIC_URL') || 'https://forgivensc.com'}/dashboard">${portalName}</a></p>
                 <p>For your security, we recommend changing your password after your first login.</p>
                 
                 <hr style="border: 0; border-top: 1px solid #eee; margin: 40px 0;" />

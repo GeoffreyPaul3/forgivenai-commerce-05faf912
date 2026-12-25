@@ -72,10 +72,11 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   };
 
   // HARD ENFORCEMENT: Check if role matches portal
-  // Admins can oversee all portals; Vendors and Agents are restricted to their own.
+  // Admins can oversee all portals; Vendors, Agents, and Wholesalers are restricted to their own.
   const isUnauthorizedForPortal = userRole !== "admin" && (
     (appMode === "vendor" && userRole !== "vendor") ||
     (appMode === "agent" && userRole !== "agent") ||
+    (appMode === "wholesaler" && userRole !== "wholesaler") ||
     (appMode === "admin" && userRole !== "admin")
   );
 

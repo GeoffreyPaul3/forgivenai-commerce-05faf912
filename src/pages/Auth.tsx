@@ -44,8 +44,8 @@ export default function AuthPage() {
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [fullName, setFullName] = useState("");
-  const [role, setRole] = useState<'admin' | 'vendor' | 'agent'>(
-    appMode === "admin" ? "admin" : appMode === "agent" ? "agent" : "vendor"
+  const [role, setRole] = useState<'admin' | 'vendor' | 'agent' | 'wholesaler'>(
+    appMode === "admin" ? "admin" : appMode === "agent" ? "agent" : appMode === "wholesaler" ? "wholesaler" : "vendor"
   );
   const [phone, setPhone] = useState("");
   const [businessName, setBusinessName] = useState("");
@@ -54,7 +54,7 @@ export default function AuthPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const isPortal = appMode === "vendor" || appMode === "agent";
+  const isPortal = appMode === "vendor" || appMode === "agent" || appMode === "wholesaler";
 
   // Dynamic style tokens based on Light/Dark Card Theme
   const labelClass = isPortal
@@ -86,6 +86,7 @@ export default function AuthPage() {
     if (appMode === "admin") setRole("admin");
     else if (appMode === "vendor") setRole("vendor");
     else if (appMode === "agent") setRole("agent");
+    else if (appMode === "wholesaler") setRole("wholesaler");
   }, [appMode]);
 
   // Listen for PASSWORD_RECOVERY event — secondary safety net in case the
@@ -165,6 +166,9 @@ export default function AuthPage() {
         } else if (userRole === "agent") {
           window.location.href = getRedirectUrl("agent");
           return;
+        } else if (userRole === "wholesaler") {
+          window.location.href = getRedirectUrl("wholesaler");
+          return;
         } else if (userRole === "admin") {
           window.location.href = getRedirectUrl("admin");
           return;
@@ -183,7 +187,7 @@ export default function AuthPage() {
               full_name: fullName,
               role,
               phone,
-              business_name: role === 'vendor' ? businessName : undefined
+              business_name: (role === 'vendor' || role === 'wholesaler') ? businessName : undefined
             }
           },
         });
@@ -222,12 +226,12 @@ export default function AuthPage() {
 
   const headings: Record<AuthMode, { title: string; sub: string }> = {
     login: {
-      title: appMode === "admin" ? "Systems Access" : appMode === "agent" ? "Welcome to Agent Portal" : "Welcome to Vendor Portal",
-      sub: appMode === "admin" ? "Access the central commerce control hub." : appMode === "agent" ? "Sign in to access your dashboard, track sales and grow your earnings." : "Sign in to manage your inventory, track orders and scale your business."
+      title: appMode === "admin" ? "Systems Access" : appMode === "agent" ? "Welcome to Agent Portal" : appMode === "wholesaler" ? "Welcome to Wholesale Portal" : "Welcome to Vendor Portal",
+      sub: appMode === "admin" ? "Access the central commerce control hub." : appMode === "agent" ? "Sign in to access your dashboard, track sales and grow your earnings." : appMode === "wholesaler" ? "Sign in to browse the bulk catalogue, place wholesale orders and upload bank receipts." : "Sign in to manage your inventory, track orders and scale your business."
     },
     signup: {
-      title: appMode === "vendor" ? "Partner with Forgiven" : appMode === "agent" ? "Join the Network" : "Administrator Registration",
-      sub: appMode === "vendor" ? "Register as a certified vendor to access our distribution network." : appMode === "agent" ? "Become a certified sales agent and earn commissions." : "Initialize administrative credentials for the commerce ecosystem."
+      title: appMode === "vendor" ? "Partner with Forgiven" : appMode === "agent" ? "Join the Network" : appMode === "wholesaler" ? "Apply as a Wholesaler / Reseller" : "Administrator Registration",
+      sub: appMode === "vendor" ? "Register as a certified vendor to access our distribution network." : appMode === "agent" ? "Become a certified sales agent and earn commissions." : appMode === "wholesaler" ? "Register your reseller business for Business Development verification and bulk catalogue pricing." : "Initialize administrative credentials for the commerce ecosystem."
     },
     forgot: { title: "Credential Recovery", sub: "Enter your registered email to receive a secure reset link." },
     reset: { title: "Update Credentials", sub: "Establish a new secure password for your account." },
@@ -251,11 +255,11 @@ export default function AuthPage() {
           <h2 className="font-heading text-2xl lg:text-3xl font-extrabold text-neutral-900 mb-2 leading-tight">
             {mode === "login" ? (
               <>
-                Welcome to <span className="text-maroon block mt-1">{appMode === "agent" ? "Agent Portal" : "Vendor Portal"}</span>
+                Welcome to <span className="text-maroon block mt-1">{appMode === "agent" ? "Agent Portal" : appMode === "wholesaler" ? "Wholesale Portal" : "Vendor Portal"}</span>
               </>
             ) : mode === "signup" ? (
               <>
-                Join the <span className="text-maroon block mt-1">{appMode === "agent" ? "Agents Program" : "Vendors Network"}</span>
+                Join the <span className="text-maroon block mt-1">{appMode === "agent" ? "Agents Program" : appMode === "wholesaler" ? "Resellers Network" : "Vendors Network"}</span>
               </>
             ) : (
               headings[mode].title
@@ -285,7 +289,7 @@ export default function AuthPage() {
               <motion.div key="signup-fields" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="space-y-4">
                 <div className="space-y-1">
                   <label className={labelClass}>
-                    {appMode === "vendor" ? "Contact Person" : "Full Name"}
+                    {(appMode === "vendor" || appMode === "wholesaler") ? "Contact Person" : "Full Name"}
                   </label>
                   <div className="relative">
                     <User className={iconClass} />
@@ -299,12 +303,12 @@ export default function AuthPage() {
                     <Input type="tel" placeholder="e.g. +265 997 128 899" value={phone} onChange={(e) => setPhone(e.target.value)} className={inputClass} required />
                   </div>
                 </div>
-                {appMode === 'vendor' && (
+                {(appMode === 'vendor' || appMode === 'wholesaler') && (
                   <div className="space-y-1">
-                    <label className={labelClass}>Business Name</label>
+                    <label className={labelClass}>{appMode === 'wholesaler' ? "Business / Reseller Name" : "Business Name"}</label>
                     <div className="relative">
                       <Store className={iconClass} />
-                      <Input placeholder="My Awesome Shop" value={businessName} onChange={(e) => setBusinessName(e.target.value)} className={inputClass} required />
+                      <Input placeholder={appMode === 'wholesaler' ? "Limbe Wholesale Traders" : "My Awesome Shop"} value={businessName} onChange={(e) => setBusinessName(e.target.value)} className={inputClass} required />
                     </div>
                   </div>
                 )}
@@ -386,7 +390,7 @@ export default function AuthPage() {
                 {mode === "login" ? (
                   <>
                     <span className={isPortal ? 'text-neutral-500' : 'text-cream/40'}>
-                      {appMode === "admin" ? "New admin?" : appMode === "agent" ? "New agent?" : "New vendor?"}
+                      {appMode === "admin" ? "New admin?" : appMode === "agent" ? "New agent?" : appMode === "wholesaler" ? "New reseller?" : "New vendor?"}
                     </span>
                     <button type="button" onClick={() => setMode("signup")} className={`font-bold ml-1.5 inline-flex items-center gap-1 group/link ${isPortal ? 'text-maroon hover:text-maroon-light' : 'text-gold hover:text-gold-light'}`}>
                       Register now <ArrowRight className="w-3 h-3 group-hover/link:translate-x-0.5 transition-transform" />
@@ -446,7 +450,7 @@ export default function AuthPage() {
 
   const content = pendingApproval ? pendingScreen : formContent;
 
-  if (appMode === "vendor" || appMode === "agent") {
+  if (appMode === "vendor" || appMode === "agent" || appMode === "wholesaler") {
     return (
       <PortalAuthLayout 
         mode={appMode}
