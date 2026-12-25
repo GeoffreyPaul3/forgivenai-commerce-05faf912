@@ -349,7 +349,7 @@ const SettingsPage = () => {
 
   const handleApprove = async (userId: string, role: "vendor" | "agent" | "wholesaler") => {
     const { data: { user } } = await supabase.auth.getUser();
-    const { error } = await supabase.from("profiles").update({ status: "approved", role }).eq("id", userId);
+    const { error } = await supabase.from("profiles").update({ status: "approved", role: role as any }).eq("id", userId);
     if (error) {
       toast({ title: "Approval failed", description: error.message, variant: "destructive" });
     } else {
