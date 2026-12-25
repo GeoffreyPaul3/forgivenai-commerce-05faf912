@@ -648,21 +648,59 @@ export type Database = {
           },
         ]
       }
+      product_categories: {
+        Row: {
+          created_at: string
+          id: string
+          is_active: boolean
+          name: string
+          parent_id: string | null
+          sizing_group: string
+          slug: string
+          sort_order: number
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          is_active?: boolean
+          name: string
+          parent_id?: string | null
+          sizing_group?: string
+          slug: string
+          sort_order?: number
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          is_active?: boolean
+          name?: string
+          parent_id?: string | null
+          sizing_group?: string
+          slug?: string
+          sort_order?: number
+        }
+        Relationships: []
+      }
       products: {
         Row: {
           ai_description: string | null
+          brand: string | null
           category: string | null
           created_at: string
           currency: string | null
           description: string | null
+          fit_type: string | null
+          gender: string | null
           id: string
           images: string[] | null
+          material: string | null
           metadata: Json | null
           name: string
           price: number | null
           vendor_id: string | null
           vendor_cost: number | null
           inventory_mode: string | null
+          size_standard: string | null
           stock_quantity: number | null
           sizes: string[] | null
           colors: string[] | null
@@ -670,28 +708,37 @@ export type Database = {
           status: string | null
           subcategory: string | null
           tags: string[] | null
+          tax_classification: string | null
           updated_at: string
+          variants: Json | null
           rights_type: string | null
           landed_cost: number | null
           cac_allocation_pct: number | null
           packaging_allocation: number | null
           logistics_allocation: number | null
           fsc_markup_pct: number | null
+          is_luxury: boolean | null
+          stock_status: string | null
         }
         Insert: {
           ai_description?: string | null
+          brand?: string | null
           category?: string | null
           created_at?: string
           currency?: string | null
           description?: string | null
+          fit_type?: string | null
+          gender?: string | null
           id?: string
           images?: string[] | null
+          material?: string | null
           metadata?: Json | null
           name: string
           price?: number | null
           vendor_id?: string | null
           vendor_cost?: number | null
           inventory_mode?: string | null
+          size_standard?: string | null
           stock_quantity?: number | null
           sizes?: string[] | null
           colors?: string[] | null
@@ -699,28 +746,37 @@ export type Database = {
           status?: string | null
           subcategory?: string | null
           tags?: string[] | null
+          tax_classification?: string | null
           updated_at?: string
+          variants?: Json | null
           rights_type?: string | null
           landed_cost?: number | null
           cac_allocation_pct?: number | null
           packaging_allocation?: number | null
           logistics_allocation?: number | null
           fsc_markup_pct?: number | null
+          is_luxury?: boolean | null
+          stock_status?: string | null
         }
         Update: {
           ai_description?: string | null
+          brand?: string | null
           category?: string | null
           created_at?: string
           currency?: string | null
           description?: string | null
+          fit_type?: string | null
+          gender?: string | null
           id?: string
           images?: string[] | null
+          material?: string | null
           metadata?: Json | null
           name?: string
           price?: number | null
           vendor_id?: string | null
           vendor_cost?: number | null
           inventory_mode?: string | null
+          size_standard?: string | null
           stock_quantity?: number | null
           sizes?: string[] | null
           colors?: string[] | null
@@ -728,13 +784,17 @@ export type Database = {
           status?: string | null
           subcategory?: string | null
           tags?: string[] | null
+          tax_classification?: string | null
           updated_at?: string
+          variants?: Json | null
           rights_type?: string | null
           landed_cost?: number | null
           cac_allocation_pct?: number | null
           packaging_allocation?: number | null
           logistics_allocation?: number | null
           fsc_markup_pct?: number | null
+          is_luxury?: boolean | null
+          stock_status?: string | null
         }
         Relationships: [
           {

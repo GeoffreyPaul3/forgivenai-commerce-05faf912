@@ -407,8 +407,20 @@ async function verifyAndSyncPayment({
     console.log(`✅ Order ${existingOrder.id} status synced to: ${paymentStatus === "paid" ? "paid" : existingOrder.status}`);
 
     if (paymentStatus === "paid" && !wasPaid && existingOrder.customer_phone && twilio.accountSid && twilio.authToken && twilio.messagingServiceSid) {
-      const customerName = existingOrder.customer_name ? ` ${existingOrder.customer_name.split(" ")[0]}` : "";
-      const confirmationMessage = `Hi ${customerName}! 🎉\n\nYour payment for *${(existingOrder.items?.[0]?.name || "your order")}* has been confirmed!\n\n✅ Amount paid: MWK ${Number(existingOrder.total).toLocaleString()}\n📦 Status: Paid\n\nThank you for shopping with Forgiven Shopping Centre! We'll keep you updated on your delivery. 🚀`;
+      const rawOrderName = String(existingOrder.customer_name || "").replace(/^[*_\s]+|[*_\s]+$/g, "").trim();
+      const lowerOrderName = rawOrderName.toLowerCase();
+      const isBadName =
+        !rawOrderName ||
+        lowerOrderName === "guest" ||
+        lowerOrderName === "customer" ||
+        lowerOrderName === "valued customer" ||
+        lowerOrderName === "name" ||
+        lowerOrderName === "full name" ||
+        lowerOrderName.includes("your name") ||
+        rawOrderName.startsWith("[") ||
+        rawOrderName.startsWith("(");
+      const firstName = !isBadName ? ` ${rawOrderName.split(/\s+/)[0]}` : "";
+      const confirmationMessage = `Hi${firstName}! 🎉\n\nYour payment for *${(existingOrder.items?.[0]?.name || "your order")}* has been confirmed!\n\n✅ Amount paid: MWK ${Number(existingOrder.total).toLocaleString()}\n📦 Status: Paid\n\nThank you for shopping with Forgiven Shopping Centre! We'll keep you updated on your delivery. 🚀`;
       try {
         await sendTwilioMessage(twilio.accountSid, twilio.authToken, twilio.messagingServiceSid, existingOrder.customer_phone, confirmationMessage);
         console.log(`✅ WhatsApp confirmation sent to ${existingOrder.customer_phone}`);

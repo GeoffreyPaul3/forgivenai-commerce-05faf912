@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { normalizeStringTagArray } from "@/lib/productTaxonomy";
 import logo from "@/assets/forgiven.png"
 
 const WHATSAPP_NUMBER = "+265997128899";
@@ -95,7 +96,11 @@ export default function Shop() {
   };
 
   const openDetail = (p: any) => {
-    setDetail(p);
+    setDetail({
+      ...p,
+      sizes: normalizeStringTagArray(p.sizes),
+      colors: normalizeStringTagArray(p.colors),
+    });
     setSelectedSize("");
     setSelectedColor("");
   };
@@ -379,7 +384,14 @@ export default function Shop() {
               onClick={e => e.stopPropagation()}
             >
               <div className="flex justify-between items-center p-5 pb-0">
-                <Badge className="bg-[#8B1A4A]/10 text-[#8B1A4A] border-[#8B1A4A]/15 text-[10px] uppercase tracking-widest">{detail.category || "Fashion"}</Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge className="bg-[#8B1A4A]/10 text-[#8B1A4A] border-[#8B1A4A]/15 text-[10px] uppercase tracking-widest">
+                    {detail.category || "Fashion"}{detail.subcategory ? ` • ${detail.subcategory}` : ""}
+                  </Badge>
+                  {detail.fit_type && (
+                    <Badge variant="outline" className="text-[10px]">{detail.fit_type}</Badge>
+                  )}
+                </div>
                 <button onClick={() => setDetail(null)} className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center hover:bg-gray-200 transition-colors"><X className="w-4 h-4 text-gray-500" /></button>
               </div>
               {detail.images?.[0] && (
@@ -399,7 +411,7 @@ export default function Shop() {
                 {detail.sizes && detail.sizes.length > 0 && (
                   <div className="py-1">
                     <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2 flex items-center gap-1.5">
-                      Available Sizes <span className="text-red-500">*</span>
+                      Available Sizes {detail.size_standard ? `(${detail.size_standard})` : ""} <span className="text-red-500">*</span>
                     </p>
                     <div className="flex flex-wrap gap-2">
                       {detail.sizes.map((s: string) => (

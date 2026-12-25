@@ -549,23 +549,41 @@ async function resolveActivePaymentProvider(supabaseClient: any): Promise<string
   return "paychangu";
 }
 
-function sanitizeCustomerName(raw: unknown, fallback?: string | null): string {
+function isPlaceholderCustomerName(raw: unknown): boolean {
   const val = typeof raw === "string" ? raw.replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : "";
+  if (!val || val.length < 2) return true;
   const lower = val.toLowerCase();
-  const isPlaceholder =
-    !val ||
+  if (
     lower === "guest" ||
     lower === "name" ||
     lower === "full name" ||
     lower === "customer" ||
+    lower === "valued customer" ||
     lower === "not provided" ||
+    lower === "not specified" ||
+    lower === "unspecified" ||
+    lower === "unknown" ||
     lower === "n/a" ||
     lower === "none" ||
-    val.startsWith("[") ||
-    val.startsWith("(");
-  if (!isPlaceholder) return val;
-  const fb = typeof fallback === "string" ? fallback.trim() : "";
-  return fb || "Valued Customer";
+    lower === "null" ||
+    lower === "undefined" ||
+    lower.includes("your name") ||
+    lower.includes("please confirm") ||
+    lower.includes("if not yet provided")
+  ) {
+    return true;
+  }
+  if (val.startsWith("[") || val.startsWith("(") || val.startsWith("{")) return true;
+  if (/^\+?\d[\d\s-]{4,}$/.test(val)) return true;
+  return false;
+}
+
+function sanitizeCustomerName(raw: unknown, fallback?: string | null): string {
+  const cleanCandidate = (candidate: unknown): string => {
+    const val = typeof candidate === "string" ? candidate.replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : "";
+    return isPlaceholderCustomerName(val) ? "" : val;
+  };
+  return cleanCandidate(raw) || cleanCandidate(fallback) || "Valued Customer";
 }
 
 function sanitizeOptionalEmail(raw: unknown, fallback?: string | null): string {
@@ -587,6 +605,72 @@ function sanitizeOptionalEmail(raw: unknown, fallback?: string | null): string {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val) ? val : "";
   };
   return checkEmail(raw) || checkEmail(fallback);
+}
+
+const NAME_STOP_WORDS = new Set([
+  "yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "no", "hi", "hello", "hey",
+  "good", "fine", "great", "thanks", "thank", "looking", "browsing", "interested",
+  "ordering", "order", "ready", "here", "back", "asking", "paying", "paid", "done",
+  "lilongwe", "blantyre", "zomba", "mzuzu", "kanjedza", "area", "malawi", "size",
+  "colour", "color", "black", "white", "blue", "red", "brown", "green", "pink",
+  "boot", "boots", "shoe", "shoes", "dress", "flat", "flats", "slides", "bag",
+  "resend", "link", "start", "over", "proceed", "please",
+]);
+
+function normalizeExtractedName(raw: string): string | null {
+  const cleaned = raw
+    .replace(/^(?:mr|mrs|ms|miss|dr)\.?\s+/i, "")
+    .replace(/[^a-zA-Z\s'-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 50) return null;
+  const words = cleaned.split(" ").filter(Boolean);
+  if (words.length === 0 || words.length > 4) return null;
+  if (words.some((w) => NAME_STOP_WORDS.has(w.toLowerCase()) || w.length < 2)) return null;
+  const formatted = words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+  return isPlaceholderCustomerName(formatted) ? null : formatted;
+}
+
+function extractExplicitCustomerName(
+  message: string,
+  recentMessages?: Array<{ role?: string; content?: string }>
+): string | null {
+  const text = (message || "").trim();
+  if (!text) return null;
+
+  // 1. Explicit self-introduction phrases across single or multi-line messages
+  const introPatterns = [
+    /(?:^|\n|[.!?,]\s*)(?:my name is|my name's|name is|this is|call me)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})/i,
+    /(?:^|\n)\s*(?:full\s*name|customer\s*name|name)\s*[:=-]\s*([^\n,;+0-9]{2,50})/i,
+    /^\s*(?:i am|i'm)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})\s*[.!]?\s*$/i,
+  ];
+  for (const rx of introPatterns) {
+    const m = text.match(rx);
+    if (m?.[1]) {
+      const candidate = normalizeExtractedName(m[1]);
+      if (candidate) return candidate;
+    }
+  }
+
+  // 2. Check if the immediately preceding AI turn asked for the customer's name
+  const lastAi = Array.isArray(recentMessages)
+    ? [...recentMessages].reverse().find((m) => m.role === "ai" || m.role === "assistant")?.content || ""
+    : "";
+  const aiAskedForName = /\b(?:your\s+full\s+name|your\s+name|what(?:'s| is)\s+your\s+name|may\s+i\s+(?:have|know)\s+your\s+name|share\s+your\s+(?:full\s+)?name|1\.\s*(?:👤\s*)?(?:your\s+)?(?:full\s+)?name)\b/i.test(lastAi);
+
+  if (aiAskedForName) {
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/\d/.test(line) || /[@+]/.test(line)) continue;
+      if (/\b(?:blantyre|lilongwe|zomba|mzuzu|area\s+\d+|size\b|uk\b|eu\b|us\b)\b/i.test(line)) continue;
+      const candidate = normalizeExtractedName(line);
+      if (candidate) return candidate;
+    }
+  }
+
+  return null;
 }
 
 function parseJsonSafe(rawText: string): any {
@@ -622,7 +706,8 @@ async function sendSmartMessageWithRetry(
   body: string, 
   options?: { templateSid?: string, templateVars?: Record<string, string>, mediaUrl?: string }
 ) {
-  const chunkSize = 1000;
+  // Use 1500-char limit (Twilio WhatsApp max is 1600) so normal replies aren't unnecessarily split out of order
+  const chunkSize = 1500;
   const chunks = [];
   
   if (body.length > chunkSize) {
@@ -643,7 +728,8 @@ async function sendSmartMessageWithRetry(
   }
 
   const results = [];
-  for (const chunk of chunks) {
+  for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+    const chunk = chunks[chunkIdx];
     let attempts = 0;
     const maxAttempts = 3;
     let success = false;
@@ -678,6 +764,10 @@ async function sendSmartMessageWithRetry(
           await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempts) * 500));
         }
       }
+    }
+
+    if (chunkIdx < chunks.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
     }
   }
   return results;
@@ -783,12 +873,28 @@ serve(async (req) => {
       const incomingMediaType = numMedia > 0 ? formData.get("MediaContentType0") || "" : "";
       const hasIncomingImage = numMedia > 0 && incomingMediaType.startsWith("image/");
 
-      // ── Customer Identification ──
+      // ── Customer Identification & CRM Synchronization ──
       let { data: customer } = await supabase
         .from("customers")
         .select("*")
         .eq("phone", customerPhone)
-        .single();
+        .maybeSingle();
+
+      // Clean any poisoned placeholder name/email stored previously on CRM customer row
+      if (customer) {
+        const dirtyUpdates: Record<string, any> = {};
+        if (customer.name && isPlaceholderCustomerName(customer.name)) {
+          dirtyUpdates.name = null;
+          customer.name = null;
+        }
+        if (customer.email && !sanitizeOptionalEmail(customer.email)) {
+          dirtyUpdates.email = null;
+          customer.email = null;
+        }
+        if (Object.keys(dirtyUpdates).length > 0) {
+          await supabase.from("customers").update(dirtyUpdates).eq("id", customer.id);
+        }
+      }
       
       // ── Referral Detection (Order-Level Attribution Model) ──
       // Scan message body for FGV-XXXXXX or AGT-XXXXXX pattern
@@ -830,48 +936,109 @@ serve(async (req) => {
       if (!convo) {
         const { data: newConvo } = await supabase
           .from("conversations")
-          .insert({ customer_phone: customerPhone, channel: "whatsapp", status: "open", last_message_at: new Date().toISOString(), agent_id: agentId })
+          .insert({
+            customer_phone: customerPhone,
+            customer_name: !isPlaceholderCustomerName(customer?.name) ? customer?.name : null,
+            channel: "whatsapp",
+            status: "open",
+            last_message_at: new Date().toISOString(),
+            agent_id: agentId,
+          })
           .select()
           .single();
         convo = newConvo;
       } else {
-        // Persist agent_id on the conversation if we just detected one via referral code
+        // Persist agent_id / clean placeholder customer_name on conversation
         const updatePayload: Record<string, any> = { last_message_at: new Date().toISOString() };
         if (agentId) updatePayload.agent_id = agentId;
+        if (convo.customer_name && isPlaceholderCustomerName(convo.customer_name)) {
+          updatePayload.customer_name = !isPlaceholderCustomerName(customer?.name) ? customer?.name : null;
+          convo.customer_name = updatePayload.customer_name;
+        } else if (!convo.customer_name && !isPlaceholderCustomerName(customer?.name)) {
+          updatePayload.customer_name = customer?.name;
+          convo.customer_name = customer?.name;
+        }
         await supabase.from("conversations").update(updatePayload).eq("id", convo.id);
-        // Fall back to the conversation's stored agent_id (set when customer clicked a referral link)
-        // This covers the case where customer clicked a link earlier but didn't include the code in this message
         if (!agentId && convo.agent_id) {
           agentId = convo.agent_id;
-          attributionSource = "link"; // Agent was set via prior referral link click on this conversation
+          attributionSource = "link";
           console.log(`[Attribution] Using conversation agent_id (link attribution): ${agentId}`);
         }
-        // NOTE: We intentionally do NOT fall back to customer.first_agent_id here.
-        // That was the old "customer ownership" model. Under the new order-level
-        // attribution model, if there is no active referral on this conversation,
-        // this is a direct FSC sale — no commission applies.
       }
 
       if (!convo) return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
+
+      // Ensure CRM customer row exists right from first WhatsApp interaction (not only after purchase)
+      if (!customer) {
+        const nowIso = new Date().toISOString();
+        const { data: createdCustomer } = await supabase
+          .from("customers")
+          .upsert(
+            {
+              phone: customerPhone,
+              name: !isPlaceholderCustomerName(convo.customer_name) ? convo.customer_name : null,
+              customer_status: "new",
+              ...(agentId ? {
+                first_agent_id: agentId,
+                first_touch_agent_id: agentId,
+                first_touch_source: attributionSource || "whatsapp",
+                first_touch_timestamp: nowIso,
+                latest_agent_id: agentId,
+                latest_source: attributionSource || "whatsapp",
+                latest_timestamp: nowIso,
+              } : {}),
+            },
+            { onConflict: "phone" }
+          )
+          .select("*")
+          .maybeSingle();
+        if (createdCustomer) customer = createdCustomer;
+      }
 
       // Store customer message (avoid empty content for image-only WhatsApp messages)
       const storedMessageContent = body.trim() || (hasIncomingImage ? "[Customer sent an image]" : "");
       await supabase.from("messages").insert({ conversation_id: convo.id, role: "customer", content: storedMessageContent });
 
-      // Get products for AI context (include description & stock for accurate visual/inventory matching)
+      // Capture customer's real name immediately when introduced or answered in conversation
+      const { data: preMsgs } = await supabase
+        .from("messages")
+        .select("role, content")
+        .eq("conversation_id", convo.id)
+        .order("created_at", { ascending: false })
+        .limit(8);
+      const priorMsgsAsc = (preMsgs || []).slice(1).reverse();
+      const capturedChatName = extractExplicitCustomerName(body, priorMsgsAsc);
+      if (capturedChatName) {
+        console.log(`[CRM] ✅ Captured customer name from WhatsApp chat: "${capturedChatName}" (${customerPhone})`);
+        await Promise.all([
+          customer?.id
+            ? supabase.from("customers").update({ name: capturedChatName }).eq("id", customer.id)
+            : Promise.resolve(),
+          supabase.from("conversations").update({ customer_name: capturedChatName }).eq("id", convo.id),
+        ]);
+        if (customer) customer.name = capturedChatName;
+        convo.customer_name = capturedChatName;
+      }
+
+      // Get products for AI context (include structured category, sizing standard, fit, gender & description)
       const { data: products } = await supabase
         .from("products")
-        .select("id, name, category, price, currency, description, images, sizes, colors, stock_quantity")
+        .select("id, name, category, subcategory, brand, gender, size_standard, fit_type, material, price, currency, description, images, sizes, colors, stock_quantity")
         .eq("status", "active")
         .limit(250);
-      const productList = products?.map(p => {
+      const productList = products?.map((p: any) => {
         const cleanName = (p.name || "").trim();
-        let details = `- ${cleanName} [Category: ${p.category || "General"}] — ${p.currency || "MWK"} ${p.price ?? 0}`;
+        const catDisplay = p.subcategory ? `${p.category || "General"} > ${p.subcategory}` : (p.category || "General");
+        let details = `- ${cleanName} [Category: ${catDisplay}] — ${p.currency || "MWK"} ${p.price ?? 0}`;
+        if (p.gender) details += ` | For: ${p.gender}`;
+        if (p.brand) details += ` | Brand: ${p.brand}`;
         if (p.stock_quantity !== null && p.stock_quantity !== undefined) {
           details += p.stock_quantity > 0 ? ` | In stock: ${p.stock_quantity}` : ` | Out of stock`;
         }
-        if (p.sizes && p.sizes.length > 0) details += ` | Sizes: ${p.sizes.join(", ")}`;
+        if (p.sizes && p.sizes.length > 0) details += ` | Sizes: ${p.sizes.join(", ")}${p.size_standard ? ` (${p.size_standard})` : ""}`;
+        if (p.fit_type) details += ` | Fit: ${p.fit_type}`;
         if (p.colors && p.colors.length > 0) details += ` | Colours: ${p.colors.join(", ")}`;
+        if (p.material) details += ` | Material: ${p.material}`;
         const photoCount = getValidProductImageUrls(p, 10).length;
         if (photoCount > 0) details += ` | Photos: ${photoCount}`;
         if (p.description) {
@@ -956,6 +1123,69 @@ serve(async (req) => {
         return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
       }
 
+      // ── Payment Link Resend Intercept ──
+      // If the customer explicitly asks to resend the payment link while an unpaid order/pending_order exists,
+      // generate & send the real gateway link instead of letting the AI hallucinate a resend message.
+      const wantsLinkResend = /\b(?:resend|re-send|send)\b.*\b(?:link|payment)\b|\bpayment link again\b/i.test(body.trim());
+      if (wantsLinkResend) {
+        let resendTargetOrder: any = null;
+        if (convo.pending_order?.order_id) {
+          const { data: ord } = await supabase
+            .from("orders")
+            .select("*")
+            .eq("id", convo.pending_order.order_id)
+            .maybeSingle();
+          if (ord && ord.status !== "paid") resendTargetOrder = ord;
+        }
+        if (!resendTargetOrder) {
+          const { data: recentUnpaid } = await supabase
+            .from("orders")
+            .select("*")
+            .eq("customer_phone", customerPhone)
+            .neq("status", "paid")
+            .neq("status", "cancelled")
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (recentUnpaid) resendTargetOrder = recentUnpaid;
+        }
+
+        if (resendTargetOrder) {
+          const SUPABASE_URL_INT = Deno.env.get("SUPABASE_URL")!;
+          const SUPABASE_SERVICE_ROLE_KEY_INT = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+          const activeProvider = await resolveActivePaymentProvider(supabase);
+          const itemName = resendTargetOrder.items?.[0]?.name || convo.pending_order?.product_name || "Your Order";
+          const custName = sanitizeCustomerName(resendTargetOrder.customer_name, customer?.name);
+          const custEmail = sanitizeOptionalEmail(resendTargetOrder.customer_email, customer?.email);
+          const payRes = await fetch(`${SUPABASE_URL_INT}/functions/v1/create-payment`, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${SUPABASE_SERVICE_ROLE_KEY_INT}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              action: "create_payment",
+              provider: activeProvider,
+              order_id: resendTargetOrder.id,
+              amount: resendTargetOrder.total,
+              currency: "MWK",
+              email: custEmail,
+              first_name: custName,
+              title: `Forgiven: ${itemName}`,
+            }),
+          });
+          const payData = parseJsonSafe(await payRes.text());
+          if (payData.success && payData.checkout_url) {
+            await supabase.from("conversations").update({ pending_order: null }).eq("id", convo.id);
+            const firstNameGreeting = custName !== "Valued Customer" ? `, ${custName.split(" ")[0]}` : "";
+            const linkMsg = `Here is your secure payment link${firstNameGreeting}! 💳\n\n${payData.checkout_url}\n\nYou can pay safely via Airtel Money, TNM Mpamba, or Bank Card for your *${itemName}* (MWK ${Number(resendTargetOrder.total || 0).toLocaleString()}). 🚀`;
+            await sendWhatsApp(from, linkMsg, undefined, TEMPLATES.ORDER_CONFIRMATION);
+            await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link resent: ${payData.checkout_url}` });
+            return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
+          }
+        }
+      }
+
       // ── YES Confirmation Intercept ──
       // If the customer is confirming an order, bypass the AI entirely.
       // Parse the order directly from the last bot summary message or use the saved pending_order.
@@ -1037,10 +1267,12 @@ serve(async (req) => {
               const product = findMatchingProduct(productName, products);
               const canonicalProductName = product?.name ? String(product.name).trim() : productName;
 
-              // Update customer name only if non-placeholder
+              const sanitizedOrderName = hasRealName ? custName : null;
+
+              // Update customer/conversation CRM name only if real
               if (hasRealName) {
                 await supabase.from("conversations").update({ customer_name: custName }).eq("id", convo.id);
-                await supabase.from("customers").update({ name: custName }).eq("phone", customerPhone);
+                await supabase.from("customers").update({ name: custName, ...(custEmail ? { email: custEmail } : {}) }).eq("phone", customerPhone);
               }
 
               // Reuse an un-initiated pending order on retry so replying YES twice doesn't duplicate orders
@@ -1063,7 +1295,7 @@ serve(async (req) => {
                 const orderAttributionTs = agentId ? new Date().toISOString() : null;
                 const { data: insertedOrder, error: orderError } = await supabase.from("orders").insert({
                   customer_phone: customerPhone,
-                  customer_name:  custName,
+                  customer_name:  sanitizedOrderName || custName,
                   customer_email: custEmail || null,
                   items: [{ 
                     product_id: product?.id || null, 
@@ -1174,7 +1406,13 @@ serve(async (req) => {
 
       // ── AI Context Building ──
       const customerStatus = customer?.customer_status || "new";
-      const customerName = customer?.name || "Guest";
+      const verifiedCustomerName = !isPlaceholderCustomerName(customer?.name)
+        ? String(customer.name).trim()
+        : !isPlaceholderCustomerName(convo?.customer_name)
+          ? String(convo.customer_name).trim()
+          : "";
+      const customerName = verifiedCustomerName || "UNKNOWN (not captured in CRM yet)";
+      const currentDateIso = new Date().toISOString().split("T")[0];
       
       // Fetch latest order for context
       const { data: latestOrder } = await supabase
@@ -1208,11 +1446,22 @@ STYLE RULES:
 - Keep responses concise and natural for WhatsApp.
 - Always mention prices in MWK.
 
-CUSTOMER CONTEXT:
+CUSTOMER CONTEXT (Current Date: ${currentDateIso}):
 ${orderHistorySummary}
+Verified CRM Name: ${verifiedCustomerName ? verifiedCustomerName : "NOT YET CAPTURED — YOU MUST ASK FOR THEIR NAME!"}
 ${customerStatus === 'returning' || customerStatus === 'high_value' 
-  ? `Welcome them back as a valued customer. Acknowledge their loyalty.` 
+  ? `Welcome them back as a valued customer.${verifiedCustomerName ? ` Address them naturally as ${verifiedCustomerName.split(" ")[0]}.` : ""}` 
   : `This is a new customer. Be inviting and showcase the best of Forgiven.`}
+
+CRM NAME CAPTURE POLICY (MANDATORY FOR BUSINESS CRM):
+1. Whenever Verified CRM Name is NOT YET CAPTURED:
+   - Politely ask for the customer's name early (e.g., on greeting/browsing OR definitely when they express intent to order) so our CRM captures every shopper cleanly.
+   - As soon as the customer shares their name, email, or city anywhere in chat, emit this hidden machine-readable block FIRST (it will be stripped automatically — do NOT mention it):
+###CUSTOMER_INFO###
+{"name":"Customer Full Name","email":"optional@email.com","location":"City"}
+###END_CUSTOMER_INFO###
+   - NEVER use placeholder text like "[Your name]", "Customer", or "Guest" in summaries or JSON.
+2. NEVER invent future collection dates or launch quarters (e.g., NEVER say "coming Q2 2024"). Today's date is ${currentDateIso}.
 
 ACCURACY & MEMORY:
 - Pay extreme attention to the customer's delivery details and product specifications (size, colour).
@@ -1282,8 +1531,8 @@ OFFICIAL PLATFORMS:
 
 ORDER CAPTURE PROCESS:
 1. Understand the customer's needs and recommend products from the catalog.
-2. If they want to order, you MUST collect the following details BEFORE confirming:
-   - Full Name
+2. If they want to order, you MUST collect ALL of the following details BEFORE confirming:
+   - Full Name ${verifiedCustomerName ? `(Already on file as "${verifiedCustomerName}" — confirm or keep it without re-asking unnecessarily)` : "(REQUIRED — ask the customer for their full name if not yet provided!)"}
    - Email Address (optional)
    - Delivery City: MUST be one of **Lilongwe, Blantyre, Zomba, or Mzuzu**.
    - Delivery Address (e.g., Area 47, Lilongwe or Kanjedza, Blantyre) - MUST be an actual location in a supported city.
@@ -1292,29 +1541,26 @@ ORDER CAPTURE PROCESS:
    - Colour (if the product has colour options)
    * Note: Our official delivery partner is Impala Courier. You do not need to ask the customer to choose a courier. Just assume Impala Courier for all deliveries in supported cities.
 
-⛔ CRITICAL DELIVERY GATE — ABSOLUTE RULE, ZERO EXCEPTIONS:
+⛔ CRITICAL ORDER & DELIVERY GATE — ABSOLUTE RULE, ZERO EXCEPTIONS:
 You are STRICTLY FORBIDDEN from generating ###PENDING_ORDER### or ###ORDER_JSON### if ANY of the following are missing:
+  • customer_name — must be a REAL customer name (not empty, not "Guest", not "Customer", and NEVER a placeholder like "[Your name...]"). If Verified CRM Name is not yet captured and they haven't given their name, ASK for their Full Name first!
   • address — must be an actual location in Lilongwe, Blantyre, Zomba, or Mzuzu. NEVER leave it empty.
   • phone — must be a real contact number
-If the customer says "YES" or "confirm" before providing both and confirming a supported city, you MUST reply:
-"Before I generate your payment link, I need a few delivery details first:
-1. 📍 Delivery city & address (Lilongwe, Blantyre, Zomba, or Mzuzu)?
-2. 📞 Contact number?"
-NEVER generate the order until address, supported city, and phone are present.
+If the customer says "YES" or "confirm" before providing name, supported city & address, and phone, politely ask for the missing items first!
+NEVER generate the order until real Full Name, Delivery City & Address, and Phone are present.
 
 3. When you have all details and are ready to show the order summary, you MUST include this hidden machine-readable block FIRST (it will be stripped before sending to the customer — do NOT mention it):
 ###PENDING_ORDER###
-{"product_name":"exact product name","quantity":1,"price":25000,"size":"41","color":"Black","customer_name":"Full Name","customer_email":"email@example.com","address":"Area 47, Lilongwe","phone":"+265991234567","courier":"Impala Courier","delivery_city":"Lilongwe","delivery_type":"door_to_door"}
+{"product_name":"exact product name","quantity":1,"price":25000,"size":"41","color":"Black","customer_name":"${verifiedCustomerName || "Full Name"}","customer_email":"","address":"Area 47, Lilongwe","phone":"+265991234567","courier":"Impala Courier","delivery_city":"Lilongwe","delivery_type":"door_to_door"}
 ###END_PENDING_ORDER###
 
    Then present the human-readable summary:
+   *Name:* ${verifiedCustomerName || "Full Name"}
    *Product:* X
    *Quantity:* X
    *Size:* X (only if applicable)
    *Colour:* X (only if applicable)
    *Total:* MWK X
-   *Name:* X
-   *Email:* X
    *Address:* X
    *City:* Lilongwe / Blantyre / Zomba / Mzuzu
    *Phone:* X
@@ -1353,13 +1599,50 @@ ${productList}`;
       }
 
 
+      // ── Phase 0: Detect ###CUSTOMER_INFO### and persist CRM identity even before ordering ──
+      const customerInfoMatch = aiResponse.match(/###CUSTOMER_INFO###\s*([\s\S]*?)\s*###END_CUSTOMER_INFO###/);
+      if (customerInfoMatch) {
+        try {
+          const info = JSON.parse(customerInfoMatch[1].trim());
+          const cleanInfoName = sanitizeCustomerName(info.name, null);
+          const cleanInfoEmail = sanitizeOptionalEmail(info.email, null);
+          const cleanLocation = typeof info.location === "string" && !isPlaceholderCustomerName(info.location) ? info.location.trim() : "";
+          const crmUpdates: Record<string, any> = {};
+          if (cleanInfoName !== "Valued Customer") crmUpdates.name = cleanInfoName;
+          if (cleanInfoEmail) crmUpdates.email = cleanInfoEmail;
+          if (cleanLocation) crmUpdates.location = cleanLocation;
+
+          if (Object.keys(crmUpdates).length > 0) {
+            await supabase.from("customers").update(crmUpdates).eq("phone", customerPhone);
+            if (crmUpdates.name) {
+              await supabase.from("conversations").update({ customer_name: crmUpdates.name }).eq("id", convo.id);
+              if (customer) customer.name = crmUpdates.name;
+              convo.customer_name = crmUpdates.name;
+            }
+            console.log(`✅ [CRM] Persisted captured customer profile:`, JSON.stringify(crmUpdates));
+          }
+        } catch (e) {
+          console.warn("Failed to parse ###CUSTOMER_INFO### block:", e);
+        }
+        aiResponse = aiResponse.replace(/###CUSTOMER_INFO###[\s\S]*?###END_CUSTOMER_INFO###\n?/g, "").trim();
+      }
+
       // ── Phase 1: Detect ###PENDING_ORDER### (shown when AI presents order summary) ──
       // This saves order data BEFORE the customer confirms, so we have a reliable fallback.
       const pendingOrderMatch = aiResponse.match(/###PENDING_ORDER###\s*([\s\S]*?)\s*###END_PENDING_ORDER###/);
       if (pendingOrderMatch) {
         try {
           const pendingOrderData = JSON.parse(pendingOrderMatch[1].trim());
-          await supabase.from("conversations").update({ pending_order: pendingOrderData }).eq("id", convo.id);
+          const cleanPendingName = sanitizeCustomerName(pendingOrderData.customer_name, customer?.name);
+          const cleanPendingEmail = sanitizeOptionalEmail(pendingOrderData.customer_email, customer?.email);
+          if (cleanPendingName !== "Valued Customer") {
+            pendingOrderData.customer_name = cleanPendingName;
+            await supabase.from("customers").update({ name: cleanPendingName, ...(cleanPendingEmail ? { email: cleanPendingEmail } : {}), ...(pendingOrderData.delivery_city ? { location: pendingOrderData.delivery_city } : {}) }).eq("phone", customerPhone);
+            await supabase.from("conversations").update({ customer_name: cleanPendingName, pending_order: pendingOrderData }).eq("id", convo.id);
+          } else {
+            pendingOrderData.customer_name = "";
+            await supabase.from("conversations").update({ pending_order: pendingOrderData }).eq("id", convo.id);
+          }
           console.log("✅ Saved pending order to conversation:", JSON.stringify(pendingOrderData));
         } catch (e) {
           console.error("Failed to parse ###PENDING_ORDER### block:", e);
@@ -1413,7 +1696,7 @@ ${productList}`;
         // Update customer name only if real
         if (hasRealName) {
           await supabase.from("conversations").update({ customer_name: sanitizedCustName }).eq("id", convo.id);
-          await supabase.from("customers").update({ name: sanitizedCustName }).eq("phone", customerPhone);
+          await supabase.from("customers").update({ name: sanitizedCustName, ...(sanitizedCustEmail ? { email: sanitizedCustEmail } : {}) }).eq("phone", customerPhone);
         }
 
         // Send the "generating" confirmation text to customer first (stripped of any raw {{...}} tags)

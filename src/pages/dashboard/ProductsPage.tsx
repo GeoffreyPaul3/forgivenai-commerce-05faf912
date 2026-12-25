@@ -23,6 +23,18 @@ import { motion } from "framer-motion";
 import PricingIntelligenceCard from "@/components/dashboard/pricing/PricingIntelligenceCard";
 import { computeRecommendedPrice } from "@/components/dashboard/pricing/engines/costEngine";
 import { DEFAULT_POLICY_V3 } from "@/components/dashboard/pricing/usePricingEngine";
+import {
+  ProductCategoryFields,
+  ProductSpecificationsFields,
+  ProductTaxonomyFormSlice,
+} from "@/components/products/ProductTaxonomyFields";
+import {
+  MAIN_CATEGORY_TAXONOMY,
+  ProductVariantRow,
+  deriveFromVariants,
+  normalizeLegacyCategoryPair,
+  normalizeStringTagArray,
+} from "@/lib/productTaxonomy";
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -85,7 +97,7 @@ const ProductsPage = () => {
   const { data: activePolicy } = useQuery({
     queryKey: ["activePricingPolicy"],
     queryFn: async () => {
-      const { data } = await supabase.from("pricing_policies").select("*").eq("is_active", true).maybeSingle();
+      const { data } = await (supabase as any).from("pricing_policies").select("*").eq("is_active", true).maybeSingle();
       return data || DEFAULT_POLICY_V3;
     },
     staleTime: 10 * 60 * 1000,
@@ -159,8 +171,17 @@ const ProductsPage = () => {
   const { data: categories } = useQuery({
     queryKey: ["categories"],
     queryFn: async () => {
-      const { data } = await supabase.from("products").select("category").not("category", "is", null);
-      return [...new Set((data || []).map(d => d.category).filter(Boolean))] as string[];
+      const [{ data: prodCats }, { data: dbHier }] = await Promise.all([
+        supabase.from("products").select("category").not("category", "is", null),
+        supabase.from("product_categories").select("name").is("parent_id", null).eq("is_active", true),
+      ]);
+      return Array.from(
+        new Set([
+          ...Object.keys(MAIN_CATEGORY_TAXONOMY),
+          ...(dbHier || []).map((d: any) => d.name),
+          ...(prodCats || []).map((d: any) => d.category).filter(Boolean),
+        ])
+      ) as string[];
     },
   });
 
@@ -481,7 +502,10 @@ const ProductsPage = () => {
                   <h3 className="font-heading text-sm font-semibold text-foreground line-clamp-2 leading-tight">{product.name}</h3>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground font-body">{product.category || "Uncategorized"}</span>
+                  <span className="text-xs text-muted-foreground font-body">
+                    {product.category || "Uncategorized"}
+                    {(product as any).subcategory ? ` → ${(product as any).subcategory}` : ""}
+                  </span>
                   <span className="text-sm font-bold text-primary font-body">
                     {product.currency} {product.price?.toLocaleString() || "—"}
                   </span>
@@ -558,14 +582,14 @@ const ProductsPage = () => {
         </Pagination>
       )}
 
-      <ProductDialog product={editProduct} open={!!editProduct} onClose={() => setEditProduct(null)} onSave={(p) => updateMutation.mutate(p as any)} categories={categories || []} operationsCost={operationsCost} />
-      <ProductDialog product={null} open={showAdd} onClose={() => setShowAdd(false)} onSave={(p) => insertMutation.mutate(p as any)} categories={categories || []} isNew operationsCost={operationsCost} />
+      <ProductDialog product={editProduct} open={!!editProduct} onClose={() => setEditProduct(null)} onSave={(p) => updateMutation.mutate(p as any)} categories={categories || []} operationsCost={operationsCost} activePolicy={activePolicy} />
+      <ProductDialog product={null} open={showAdd} onClose={() => setShowAdd(false)} onSave={(p) => insertMutation.mutate(p as any)} categories={categories || []} isNew operationsCost={operationsCost} activePolicy={activePolicy} />
     </div>
   );
 };
 
-function ProductDialog({ product, open, onClose, onSave, categories, isNew, operationsCost }: {
-  product: Product | null; open: boolean; onClose: () => void; onSave: (p: any) => void; categories: string[]; isNew?: boolean; operationsCost: number;
+function ProductDialog({ product, open, onClose, onSave, categories, isNew, operationsCost, activePolicy }: {
+  product: Product | null; open: boolean; onClose: () => void; onSave: (p: any) => void; categories: string[]; isNew?: boolean; operationsCost: number; activePolicy?: any;
 }) {
   const { toast } = useToast();
   const [isGenerating, setIsGenerating] = useState(false);
@@ -578,19 +602,25 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
     sku: "",
     vendor_sku: "",
     category: "",
+    subcategory: "",
+    brand: "",
+    gender: "",
+    size_standard: "",
+    fit_type: "",
+    material: "",
     price: "",
     description: "",
     status: "draft",
-    vendor_id: "",
+    vendor_id: "none",
+    rights_type: "fsc_owned",
     vendor_cost: "",
-    inventory_mode: "flexible",
+    inventory_mode: "fixed",
     stock_quantity: "0",
     stock_status: "available",
     sizes: [] as string[],
     colors: [] as string[],
+    variants: [] as ProductVariantRow[],
     is_luxury: false,
-    newSize: "",
-    newColor: "",
   });
 
   const { data: vendors } = useQuery({
@@ -603,24 +633,33 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
 
   useEffect(() => {
     if (product) {
+      const normalizedCats = normalizeLegacyCategoryPair(product.category, (product as any).subcategory);
+      const vid = (product as any).vendor_id || "none";
+      const isInHouse = vid === "none";
       setForm({
         name: product.name,
         sku: (product as any).metadata?.sku || "",
         vendor_sku: (product as any).metadata?.vendor_sku || "",
-        category: product.category || "",
+        category: normalizedCats.category,
+        subcategory: normalizedCats.subcategory,
+        brand: (product as any).brand || "",
+        gender: (product as any).gender || "",
+        size_standard: (product as any).size_standard || "",
+        fit_type: (product as any).fit_type || "",
+        material: (product as any).material || "",
         price: product.price?.toString() || "",
         description: product.description || "",
         status: (product as any).status || "draft",
-        vendor_id: (product as any).vendor_id || "none",
-        vendor_cost: (product as any).vendor_cost?.toString() || "",
-        inventory_mode: (product as any).inventory_mode || "flexible",
+        vendor_id: vid,
+        rights_type: (product as any).rights_type || (isInHouse ? "fsc_owned" : "shared"),
+        vendor_cost: ((product as any).vendor_cost ?? (product as any).landed_cost)?.toString() || "",
+        inventory_mode: isInHouse ? "fixed" : ((product as any).inventory_mode || "flexible"),
         stock_quantity: (product as any).stock_quantity?.toString() || "0",
         stock_status: (product as any).stock_status || "available",
-        sizes: (product as any).sizes || [],
-        colors: (product as any).colors || [],
+        sizes: normalizeStringTagArray((product as any).sizes),
+        colors: normalizeStringTagArray((product as any).colors),
+        variants: Array.isArray((product as any).variants) ? (product as any).variants : [],
         is_luxury: product.is_luxury || false,
-        newSize: "",
-        newColor: "",
       });
       setPreviewUrls(product.images || []);
       setImageFiles([]);
@@ -630,24 +669,34 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
         sku: "",
         vendor_sku: "",
         category: "",
+        subcategory: "",
+        brand: "",
+        gender: "",
+        size_standard: "",
+        fit_type: "",
+        material: "",
         price: "",
         description: "",
         status: "draft",
         vendor_id: "none",
+        rights_type: "fsc_owned",
         vendor_cost: "",
-        inventory_mode: "flexible",
+        inventory_mode: "fixed",
         stock_quantity: "0",
         stock_status: "available",
         sizes: [],
         colors: [],
+        variants: [],
         is_luxury: false,
-        newSize: "",
-        newColor: "",
       });
       setPreviewUrls([]);
       setImageFiles([]);
     }
   }, [product, open]);
+
+  const patchTaxonomyForm = (patch: Partial<ProductTaxonomyFormSlice>) => {
+    setForm((f) => ({ ...f, ...patch }));
+  };
 
   const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
@@ -684,7 +733,10 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
   };
 
   const handleSave = async () => {
-    if (!form.name.trim()) return;
+    if (!form.name.trim()) {
+      toast({ title: "Product name is required", variant: "destructive" });
+      return;
+    }
     
     setIsUploading(true);
     try {
@@ -764,19 +816,40 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
         delete metadata.vendor_sku;
       }
 
+      const variantSummary = form.variants.length > 0 ? deriveFromVariants(form.variants) : null;
+      const finalSizes = Array.from(new Set([...form.sizes, ...(variantSummary?.sizes || [])]));
+      const finalColors = Array.from(new Set([...form.colors, ...(variantSummary?.colors || [])]));
+      const isInHouse = form.vendor_id === "none" || !form.vendor_id;
+      const parsedCost = form.vendor_cost ? parseFloat(form.vendor_cost) : null;
+      const resolvedMode = isInHouse ? "fixed" : form.inventory_mode;
+      const resolvedRights = isInHouse ? "fsc_owned" : (form.rights_type === "fsc_owned" ? "shared" : form.rights_type);
+      const resolvedQty =
+        form.variants.length > 0 && resolvedMode === "fixed"
+          ? variantSummary!.totalQuantity
+          : (parseInt(form.stock_quantity, 10) || 0);
+
       const data: any = {
-        name: form.name,
+        name: form.name.trim(),
         category: form.category || null,
+        subcategory: form.subcategory || null,
+        brand: form.brand.trim() || null,
+        gender: form.gender || null,
+        size_standard: form.size_standard || null,
+        fit_type: form.fit_type || null,
+        material: form.material.trim() || null,
         price: form.price ? parseFloat(form.price) : null,
         description: form.description || null,
         status: form.status,
-        vendor_id: form.vendor_id === "none" ? null : (form.vendor_id || null),
-        vendor_cost: form.vendor_cost ? parseFloat(form.vendor_cost) : null,
-        inventory_mode: form.inventory_mode,
-        stock_quantity: parseInt(form.stock_quantity) || 0,
+        vendor_id: isInHouse ? null : form.vendor_id,
+        rights_type: resolvedRights,
+        vendor_cost: parsedCost,
+        landed_cost: isInHouse ? parsedCost : ((product as any)?.landed_cost ?? null),
+        inventory_mode: resolvedMode,
+        stock_quantity: resolvedQty,
         stock_status: form.stock_status,
-        sizes: form.sizes,
-        colors: form.colors,
+        sizes: finalSizes,
+        colors: finalColors,
+        variants: form.variants,
         is_luxury: form.is_luxury,
         images: finalImages,
         metadata: Object.keys(metadata).length > 0 ? metadata : null,
@@ -786,7 +859,7 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
         
         // Fire-and-forget pricing event audit (V7)
         if (product.price !== data.price || product.vendor_cost !== data.vendor_cost) {
-          supabase.from("pricing_events").insert({
+          (supabase as any).from("pricing_events").insert({
             product_id: product.id,
             event_type: "price_set",
             old_selling_price: product.price,
@@ -804,16 +877,6 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
     } finally {
       setIsUploading(false);
     }
-  };
-
-  const addTag = (type: "sizes" | "colors") => {
-    const val = type === "sizes" ? form.newSize.trim() : form.newColor.trim();
-    if (!val) return;
-    setForm(f => ({
-      ...f,
-      [type]: [...f[type], val],
-      [type === "sizes" ? "newSize" : "newColor"]: "",
-    }));
   };
 
   const generateAiDescription = async () => {
@@ -853,13 +916,6 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
     }
   };
 
-  const removeTag = (type: "sizes" | "colors", idx: number) => {
-    setForm(f => ({
-      ...f,
-      [type]: f[type].filter((_, i) => i !== idx),
-    }));
-  };
-
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="w-[95vw] sm:max-w-4xl overflow-y-auto max-h-[85vh] rounded-3xl p-0 border-0 shadow-2xl custom-scrollbar">
@@ -890,7 +946,15 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                     className="font-body h-12 rounded-xl bg-muted/20 border-border/50 text-foreground font-mono focus:bg-background transition-all" 
                   />
                   <Input placeholder="Product name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} className="font-body h-12 rounded-xl bg-muted/20 border-border/50 focus:bg-background transition-all" />
-                  <Input placeholder="Category" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} className="font-body h-12 rounded-xl bg-muted/20 border-border/50 focus:bg-background transition-all" />
+                  <ProductCategoryFields
+                    category={form.category}
+                    subcategory={form.subcategory}
+                    brand={form.brand}
+                    gender={form.gender}
+                    material={form.material}
+                    onChange={patchTaxonomyForm}
+                    canManageCategories={true}
+                  />
                   <div className="relative group/desc">
                     <Textarea 
                       placeholder="Full description..." 
@@ -984,29 +1048,57 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
               <div className="p-6 rounded-[2rem] bg-primary/5 border border-primary/10 space-y-6 shadow-sm">
                 <div className="space-y-2">
                   <label className="text-[10px] font-black text-primary uppercase tracking-widest px-1 inline-flex items-center gap-2">
-                    <Package className="w-3.5 h-3.5" /> Vendor Fulfillment
+                    <Package className="w-3.5 h-3.5" /> Vendor / Stock Ownership
                   </label>
-                  <Select value={form.vendor_id} onValueChange={v => setForm(f => ({ ...f, vendor_id: v }))}>
+                  <Select
+                    value={form.vendor_id}
+                    onValueChange={v => {
+                      const selectingInHouse = v === "none";
+                      setForm(f => ({
+                        ...f,
+                        vendor_id: v,
+                        inventory_mode: selectingInHouse ? "fixed" : (f.vendor_id === "none" ? "flexible" : f.inventory_mode),
+                        rights_type: selectingInHouse ? "fsc_owned" : (f.rights_type === "fsc_owned" ? "shared" : f.rights_type),
+                      }));
+                    }}
+                  >
                     <SelectTrigger className="font-body h-12 rounded-xl bg-background border-primary/20 shadow-sm">
                       <SelectValue placeholder="Select Supply Partner" />
                     </SelectTrigger>
                     <SelectContent className="rounded-xl">
-                      <SelectItem value="none" className="font-bold text-primary">In-house stock</SelectItem>
+                      <SelectItem value="none" className="font-bold text-primary">In-house stock (Auto Fixed Stock)</SelectItem>
                       {vendors?.map(v => (
                         <SelectItem key={v.id} value={v.id}>{v.business_name}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {form.vendor_id !== "none" && (
+                    <Select
+                      value={form.rights_type === "fsc_owned" ? "shared" : form.rights_type}
+                      onValueChange={v => setForm(f => ({ ...f, rights_type: v }))}
+                    >
+                      <SelectTrigger className="font-body h-9 rounded-xl bg-background/80 border-border/50 text-xs">
+                        <SelectValue placeholder="Agreement Type" />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-xl">
+                        <SelectItem value="shared">Shared Marketplace</SelectItem>
+                        <SelectItem value="exclusive">Exclusive Marketplace</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4">
                   <div className="space-y-2">
-                    <label className="text-[10px] font-black text-muted-foreground uppercase px-1">Vendor Cost (MWK)</label>
+                    <label className="text-[10px] font-black text-muted-foreground uppercase px-1">
+                      {form.vendor_id === "none" ? "Landed / Acquisition Cost (MWK)" : "Vendor Supply Cost (MWK)"}
+                    </label>
                     <Input 
-                      type="text" 
+                      type="text"
+                      inputMode="decimal"
                       placeholder="0" 
                       value={form.vendor_cost ? (() => {
-                        const [int, dec] = form.vendor_cost.toString().split(".");
+                        const [int, dec] = form.vendor_cost.toString().replace(/,/g, "").split(".");
                         return int.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (dec !== undefined ? "." + dec : "");
                       })() : ""} 
                       onChange={e => {
@@ -1031,6 +1123,7 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                               deliveryCost: pol.delivery_cost ?? 0,
                               targetMarginPct: pol.target_margin ?? 15,
                               roundingIncrement: pol.rounding_increment ?? 1,
+                              rightsType: form.vendor_id === "none" ? "fsc_owned" : (form.rights_type as any),
                             }).roundedPrice
                           : "";
                         setForm(f => ({ ...f, vendor_cost: rawCost, price: suggested.toString() }));
@@ -1041,10 +1134,11 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                   <div className="space-y-2">
                     <label className="text-[10px] font-black text-primary uppercase px-1">FSC Store Price (MWK)</label>
                     <Input 
-                      type="text" 
+                      type="text"
+                      inputMode="decimal"
                       placeholder="0" 
                       value={form.price ? (() => {
-                        const [int, dec] = form.price.toString().split(".");
+                        const [int, dec] = form.price.toString().replace(/,/g, "").split(".");
                         return int.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (dec !== undefined ? "." + dec : "");
                       })() : ""} 
                       onChange={e => {
@@ -1060,29 +1154,54 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                   vendorCost={form.vendor_cost ? parseFloat(form.vendor_cost) : 0}
                   operationsCost={operationsCost}
                   sellingPrice={form.price ? parseFloat(form.price) : undefined}
+                  rightsType={form.vendor_id === "none" ? "fsc_owned" : (form.rights_type as any)}
                 />
               </div>
             </div>
 
-            {/* Column 3: Inventory & Variants */}
+            {/* Column 3: Inventory & Specifications */}
             <div className="space-y-6">
               <div className="space-y-4 p-6 rounded-[2rem] border border-border/50 bg-muted/10 shadow-inner">
-                 <label className="text-[10px] font-black text-muted-foreground uppercase tracking-widest px-1">Inventory Management</label>
+                 <div className="flex items-center justify-between px-1">
+                   <label className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Inventory Management</label>
+                   {form.vendor_id === "none" && (
+                     <Badge className="text-[9px] font-black uppercase bg-primary/10 text-primary border-primary/20">
+                       In-House · Fixed Stock
+                     </Badge>
+                   )}
+                 </div>
                  <div className="flex gap-6 items-center">
                    <div className="flex items-center gap-2">
-                     <input type="radio" checked={form.inventory_mode === "flexible"} onChange={() => setForm(f => ({ ...f, inventory_mode: "flexible" }))} id="flexible" className="w-4 h-4 accent-primary" />
-                     <label htmlFor="flexible" className="text-xs font-black cursor-pointer uppercase tracking-tighter">Flexible</label>
+                     <input
+                       type="radio"
+                       checked={form.inventory_mode === "flexible"}
+                       disabled={form.vendor_id === "none"}
+                       onChange={() => setForm(f => ({ ...f, inventory_mode: "flexible" }))}
+                       id="admin-flexible"
+                       className="w-4 h-4 accent-primary disabled:opacity-40"
+                     />
+                     <label htmlFor="admin-flexible" className={`text-xs font-black uppercase tracking-tighter ${form.vendor_id === "none" ? "text-muted-foreground/40 cursor-not-allowed" : "cursor-pointer"}`}>
+                       Flexible
+                     </label>
                    </div>
                    <div className="flex items-center gap-2">
-                     <input type="radio" checked={form.inventory_mode === "fixed"} onChange={() => setForm(f => ({ ...f, inventory_mode: "fixed" }))} id="fixed" className="w-4 h-4 accent-primary" />
-                     <label htmlFor="fixed" className="text-xs font-black cursor-pointer uppercase tracking-tighter">Fixed Stock</label>
+                     <input
+                       type="radio"
+                       checked={form.inventory_mode === "fixed"}
+                       onChange={() => setForm(f => ({ ...f, inventory_mode: "fixed" }))}
+                       id="admin-fixed"
+                       className="w-4 h-4 accent-primary"
+                     />
+                     <label htmlFor="admin-fixed" className="text-xs font-black cursor-pointer uppercase tracking-tighter">
+                       Fixed Stock
+                     </label>
                    </div>
                  </div>
                  
                  {form.inventory_mode === "fixed" ? (
                    <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
                      <label className="text-[9px] font-black uppercase text-muted-foreground">Available Quantity</label>
-                     <Input type="number" value={form.stock_quantity} onChange={e => setForm(f => ({ ...f, stock_quantity: e.target.value }))} className="h-12 rounded-xl bg-background border-border/50" />
+                     <Input type="number" min={0} value={form.stock_quantity} onChange={e => setForm(f => ({ ...f, stock_quantity: e.target.value }))} className="h-12 rounded-xl bg-background border-border/50" />
                    </div>
                  ) : (
                    <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
@@ -1098,37 +1217,11 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                    </div>
                  )}
               </div>
-              
-              <div className="grid grid-cols-1 gap-6">
-                 <div className="space-y-2">
-                    <label className="text-[10px] font-black text-muted-foreground uppercase px-1">Size Variants</label>
-                    <div className="flex gap-2">
-                      <Input value={form.newSize} onChange={e => setForm(f => ({ ...f, newSize: e.target.value }))} onKeyDown={e => e.key === "Enter" && addTag("sizes")} placeholder="XL, 42..." className="h-10 rounded-xl text-xs bg-muted/20" />
-                      <Button size="icon" variant="secondary" className="h-10 w-10 rounded-xl" onClick={() => addTag("sizes")}><Plus className="w-4 h-4" /></Button>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-2">
-                      {form.sizes.map((s, i) => (
-                        <Badge key={i} variant="secondary" className="gap-2 text-[10px] font-black uppercase px-3 py-1 rounded-lg bg-background border border-border/50 shadow-sm">
-                          {s} <Trash2 className="w-3 h-3 cursor-pointer text-destructive/60 hover:text-destructive transition-colors" onClick={() => removeTag("sizes", i)} />
-                        </Badge>
-                      ))}
-                    </div>
-                 </div>
-                 <div className="space-y-2">
-                    <label className="text-[10px] font-black text-muted-foreground uppercase px-1">Color Variants</label>
-                    <div className="flex gap-2">
-                      <Input value={form.newColor} onChange={e => setForm(f => ({ ...f, newColor: e.target.value }))} onKeyDown={e => e.key === "Enter" && addTag("colors")} placeholder="Red, Tan..." className="h-10 rounded-xl text-xs bg-muted/20" />
-                      <Button size="icon" variant="secondary" className="h-10 w-10 rounded-xl" onClick={() => addTag("colors")}><Plus className="w-4 h-4" /></Button>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-2">
-                      {form.colors.map((c, i) => (
-                        <Badge key={i} variant="secondary" className="gap-2 text-[10px] font-black uppercase px-3 py-1 rounded-lg bg-background border border-border/50 shadow-sm">
-                          {c} <Trash2 className="w-3 h-3 cursor-pointer text-destructive/60 hover:text-destructive transition-colors" onClick={() => removeTag("colors", i)} />
-                        </Badge>
-                      ))}
-                    </div>
-                 </div>
-              </div>
+
+              <ProductSpecificationsFields
+                form={form}
+                onChange={patchTaxonomyForm}
+              />
             </div>
           </div>
           

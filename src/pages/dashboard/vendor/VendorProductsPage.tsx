@@ -20,6 +20,18 @@ import { useVendorProfile } from "./VendorDashboard";
 import PricingIntelligenceCard from "@/components/dashboard/pricing/PricingIntelligenceCard";
 import { computeRecommendedPrice } from "@/components/dashboard/pricing/engines/costEngine";
 import { DEFAULT_POLICY_V3 } from "@/components/dashboard/pricing/usePricingEngine";
+import {
+  ProductCategoryFields,
+  ProductSpecificationsFields,
+  ProductTaxonomyFormSlice,
+} from "@/components/products/ProductTaxonomyFields";
+import {
+  MAIN_CATEGORY_TAXONOMY,
+  ProductVariantRow,
+  deriveFromVariants,
+  normalizeLegacyCategoryPair,
+  normalizeStringTagArray,
+} from "@/lib/productTaxonomy";
 
 const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -68,7 +80,7 @@ export default function VendorProductsPage() {
   const { data: activePolicy } = useQuery({
     queryKey: ["activePricingPolicy"],
     queryFn: async () => {
-      const { data } = await supabase.from("pricing_policies").select("*").eq("is_active", true).maybeSingle();
+      const { data } = await (supabase as any).from("pricing_policies").select("*").eq("is_active", true).maybeSingle();
       return data || DEFAULT_POLICY_V3;
     },
     staleTime: 10 * 60 * 1000,
@@ -90,8 +102,8 @@ export default function VendorProductsPage() {
   });
 
   const categories = useMemo(() => {
-    const cats = new Set<string>();
-    (products || []).forEach((p: any) => p.category && cats.add(p.category));
+    const cats = new Set<string>(Object.keys(MAIN_CATEGORY_TAXONOMY));
+    (products || []).forEach((p: any) => p.category && cats.add(normalizeLegacyCategoryPair(p.category, p.subcategory).category));
     return ["all", ...Array.from(cats)];
   }, [products]);
 
@@ -120,18 +132,22 @@ export default function VendorProductsPage() {
   const filtered = useMemo(() => {
     const searchLower = search.toLowerCase().trim();
     return (products || []).filter((p: any) => {
+      const normalized = normalizeLegacyCategoryPair(p.category, p.subcategory);
       const matchSearch = !search || 
         p.name.toLowerCase().includes(searchLower) || 
         p.category?.toLowerCase().includes(searchLower) ||
+        p.subcategory?.toLowerCase().includes(searchLower) ||
+        normalized.category.toLowerCase().includes(searchLower) ||
         p.metadata?.sku?.toLowerCase().includes(searchLower) ||
         p.metadata?.vendor_sku?.toLowerCase().includes(searchLower);
-      const matchCat = categoryFilter === "all" || p.category === categoryFilter;
+      const matchCat = categoryFilter === "all" || p.category === categoryFilter || normalized.category === categoryFilter;
       return matchSearch && matchCat;
     });
   }, [products, search, categoryFilter]);
 
   const insertMutation = useMutation({
     mutationFn: async (product: any) => {
+      if (!vendor?.id) throw new Error("Vendor profile is still loading or not linked to your account.");
       const { error } = await (supabase as any).from("products").insert({
         ...product,
         vendor_id: vendor.id,
@@ -335,8 +351,15 @@ export default function VendorProductsPage() {
                   <div className="p-6 space-y-4">
                     <div>
                       <p className="font-heading font-black text-sm truncate tracking-tight">{product.name}</p>
-                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                        <span className="text-[10px] text-muted-foreground font-black uppercase tracking-widest mr-1">{product.category || 'Uncategorized'}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        <span className="text-[10px] text-muted-foreground font-black uppercase tracking-widest mr-1">
+                          {product.category || 'Uncategorized'}{product.subcategory ? ` → ${product.subcategory}` : ""}
+                        </span>
+                        {product.size_standard && (
+                          <Badge variant="outline" className="text-[8px] font-bold px-1.5 py-0.5 rounded bg-muted/20">
+                            {product.size_standard}{product.fit_type ? ` · ${product.fit_type}` : ""}
+                          </Badge>
+                        )}
                         {product.metadata?.sku && (
                           <Badge variant="outline" className="text-[8px] font-mono font-bold px-1.5 py-0.5 rounded bg-muted/30 border-muted-foreground/15 text-muted-foreground">
                             {product.metadata.sku}
@@ -409,6 +432,7 @@ export default function VendorProductsPage() {
         onSave={(p) => updateMutation.mutate(p)} 
         isNew={false}
         operationsCost={operationsCost}
+        activePolicy={activePolicy}
       />
       
       <VendorProductDialog 
@@ -418,40 +442,20 @@ export default function VendorProductsPage() {
         onSave={(p) => insertMutation.mutate(p)} 
         isNew={true}
         operationsCost={operationsCost}
+        activePolicy={activePolicy}
       />
     </div>
   );
 }
 
-const STANDARD_SIZES = [
-  "XS", "S", "M", "L", "XL", "XXL", "3XL", 
-  "One Size", 
-  "36", "37", "38", "39", "40", "41", "42", "43", "44", "45"
-];
+function parseCostInput(raw: string): number {
+  const cleaned = String(raw || "").replace(/,/g, "").trim();
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
-const STANDARD_COLORS = [
-  { name: "Black", hex: "#000000" },
-  { name: "White", hex: "#ffffff" },
-  { name: "Grey", hex: "#808080" },
-  { name: "Navy", hex: "#000080" },
-  { name: "Blue", hex: "#3b82f6" },
-  { name: "Light Blue", hex: "#93c5fd" },
-  { name: "Green", hex: "#22c55e" },
-  { name: "Olive", hex: "#808000" },
-  { name: "Red", hex: "#ef4444" },
-  { name: "Pink", hex: "#ec4899" },
-  { name: "Orange", hex: "#f97316" },
-  { name: "Yellow", hex: "#eab308" },
-  { name: "Brown", hex: "#78350f" },
-  { name: "Tan", hex: "#d2b48c" },
-  { name: "Beige", hex: "#f5f5dc" },
-  { name: "Gold", hex: "#ffd700" },
-  { name: "Silver", hex: "#c0c0c0" },
-  { name: "Rose Gold", hex: "#b76e79" },
-];
-
-function VendorProductDialog({ product, open, onClose, onSave, isNew, operationsCost }: {
-  product: any | null; open: boolean; onClose: () => void; onSave: (p: any) => void; isNew?: boolean; operationsCost: number;
+function VendorProductDialog({ product, open, onClose, onSave, isNew, operationsCost, activePolicy }: {
+  product: any | null; open: boolean; onClose: () => void; onSave: (p: any) => void; isNew?: boolean; operationsCost: number; activePolicy?: any;
 }) {
   const { toast } = useToast();
   const [isUploading, setIsUploading] = useState(false);
@@ -461,6 +465,12 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
   const [form, setForm] = useState({
     name: "",
     category: "",
+    subcategory: "",
+    brand: "",
+    gender: "",
+    size_standard: "",
+    fit_type: "",
+    material: "",
     description: "",
     status: "draft",
     vendor_cost: "",
@@ -470,27 +480,32 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
     stock_status: "available",
     sizes: [] as string[],
     colors: [] as string[],
-    newSize: "",
-    newColor: "",
+    variants: [] as ProductVariantRow[],
     vendor_sku: "",
   });
 
   useEffect(() => {
     if (product) {
+      const normalizedCats = normalizeLegacyCategoryPair(product.category, product.subcategory);
       setForm({
         name: product.name,
-        category: product.category || "",
+        category: normalizedCats.category,
+        subcategory: normalizedCats.subcategory,
+        brand: product.brand || "",
+        gender: product.gender || "",
+        size_standard: product.size_standard || "",
+        fit_type: product.fit_type || "",
+        material: product.material || "",
         description: product.description || "",
         status: product.status || "draft",
-        vendor_cost: product.vendor_cost ? Number(product.vendor_cost).toLocaleString("en-US") : "",
-        price: product.price ? Number(product.price).toLocaleString("en-US") : "",
+        vendor_cost: product.vendor_cost ? String(product.vendor_cost) : "",
+        price: product.price ? String(product.price) : "",
         inventory_mode: product.inventory_mode || "flexible",
         stock_quantity: product.stock_quantity?.toString() || "0",
         stock_status: product.stock_status || "available",
-        sizes: product.sizes || [],
-        colors: product.colors || [],
-        newSize: "",
-        newColor: "",
+        sizes: normalizeStringTagArray(product.sizes),
+        colors: normalizeStringTagArray(product.colors),
+        variants: Array.isArray(product.variants) ? product.variants : [],
         vendor_sku: product.metadata?.vendor_sku || "",
       });
       setPreviewUrls(product.images || []);
@@ -499,6 +514,12 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
       setForm({
         name: "",
         category: "",
+        subcategory: "",
+        brand: "",
+        gender: "",
+        size_standard: "",
+        fit_type: "",
+        material: "",
         description: "",
         status: "draft",
         vendor_cost: "",
@@ -508,14 +529,17 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
         stock_status: "available",
         sizes: [],
         colors: [],
-        newSize: "",
-        newColor: "",
+        variants: [],
         vendor_sku: "",
       });
       setPreviewUrls([]);
       setImageFiles([]);
     }
   }, [product, open]);
+
+  const patchTaxonomyForm = (patch: Partial<ProductTaxonomyFormSlice>) => {
+    setForm((f) => ({ ...f, ...patch }));
+  };
 
   const generateAiDescription = async () => {
     if (!form.name.trim()) {
@@ -589,7 +613,19 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
   };
 
   const handleSave = async () => {
-    if (!form.name.trim() || !form.vendor_cost) return;
+    const cost = parseCostInput(form.vendor_cost);
+    if (!form.name.trim()) {
+      toast({ title: "Product name is required", variant: "destructive" });
+      return;
+    }
+    if (!cost || cost <= 0) {
+      toast({ title: "Supply Cost is required", description: "Please enter a valid Supply Cost greater than 0 MWK.", variant: "destructive" });
+      return;
+    }
+    if (!form.category) {
+      toast({ title: "Main Category is required", description: "Please select a Main Category.", variant: "destructive" });
+      return;
+    }
     
     setIsUploading(true);
     try {
@@ -634,7 +670,6 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
       const existingUrls = previewUrls.filter(url => !url.startsWith('blob:'));
       const finalImages = [...existingUrls, ...uploadedUrls].slice(0, 5);
 
-      const cost = parseFloat(form.vendor_cost.replace(/,/g, ''));
       const pol: any = activePolicy || DEFAULT_POLICY_V3;
       const calculatedPrice = computeRecommendedPrice({
         vendorCost: cost,
@@ -664,19 +699,35 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
         delete metadata.vendor_sku;
       }
 
+      const variantSummary = form.variants.length > 0 ? deriveFromVariants(form.variants) : null;
+      const finalSizes = Array.from(new Set([...form.sizes, ...(variantSummary?.sizes || [])]));
+      const finalColors = Array.from(new Set([...form.colors, ...(variantSummary?.colors || [])]));
+      const resolvedQty =
+        form.variants.length > 0 && form.inventory_mode === "fixed"
+          ? variantSummary!.totalQuantity
+          : (parseInt(form.stock_quantity, 10) || 0);
+
       const data: any = {
-        name: form.name,
+        name: form.name.trim(),
         category: form.category || null,
+        subcategory: form.subcategory || null,
+        brand: form.brand.trim() || null,
+        gender: form.gender || null,
+        size_standard: form.size_standard || null,
+        fit_type: form.fit_type || null,
+        material: form.material.trim() || null,
         description: form.description || null,
         status: form.status,
         vendor_cost: cost,
         price: calculatedPrice,
+        rights_type: product?.rights_type || "shared",
         images: finalImages,
         inventory_mode: form.inventory_mode,
-        stock_quantity: parseInt(form.stock_quantity) || 0,
+        stock_quantity: resolvedQty,
         stock_status: form.stock_status,
-        sizes: form.sizes,
-        colors: form.colors,
+        sizes: finalSizes,
+        colors: finalColors,
+        variants: form.variants,
         metadata: Object.keys(metadata).length > 0 ? metadata : null,
       };
       if (product) {
@@ -684,7 +735,7 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
         
         // Fire-and-forget pricing event audit (V7)
         if (product.price !== data.price || product.vendor_cost !== data.vendor_cost) {
-          supabase.from("pricing_events").insert({
+          (supabase as any).from("pricing_events").insert({
             product_id: product.id,
             event_type: "price_set",
             old_selling_price: product.price,
@@ -698,50 +749,10 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
       
       onSave(data);
     } catch (err: any) {
-      toast({ title: "Failed to upload images", description: err.message, variant: "destructive" });
+      toast({ title: "Failed to save product", description: err.message, variant: "destructive" });
     } finally {
       setIsUploading(false);
     }
-  };
-
-  const addTag = (type: "sizes" | "colors") => {
-    const val = type === "sizes" ? form.newSize.trim() : form.newColor.trim();
-    if (!val) return;
-    if (form[type].includes(val)) {
-      setForm(f => ({
-        ...f,
-        [type === "sizes" ? "newSize" : "newColor"]: "",
-      }));
-      return;
-    }
-    setForm(f => ({
-      ...f,
-      [type]: [...f[type], val],
-      [type === "sizes" ? "newSize" : "newColor"]: "",
-    }));
-  };
-
-  const removeTag = (type: "sizes" | "colors", idx: number) => {
-    setForm(f => ({
-      ...f,
-      [type]: f[type].filter((_, i) => i !== idx),
-    }));
-  };
-
-  const toggleSize = (size: string) => {
-    setForm(f => {
-      const exists = f.sizes.includes(size);
-      const newSizes = exists ? f.sizes.filter(s => s !== size) : [...f.sizes, size];
-      return { ...f, sizes: newSizes };
-    });
-  };
-
-  const toggleColor = (colorName: string) => {
-    setForm(f => {
-      const exists = f.colors.includes(colorName);
-      const newColors = exists ? f.colors.filter(c => c !== colorName) : [...f.colors, colorName];
-      return { ...f, colors: newColors };
-    });
   };
 
   return (
@@ -782,16 +793,15 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
                     </div>
                   </div>
                   <Input placeholder="Product name *" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} className="font-body h-12 rounded-xl bg-muted/20 border-border/50 focus:bg-background transition-all" />
-                  <Select value={form.category} onValueChange={v => setForm(f => ({ ...f, category: v }))}>
-                    <SelectTrigger className="font-body h-12 rounded-xl bg-muted/20 border-border/50 focus:bg-background transition-all text-left">
-                      <SelectValue placeholder="Category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {['Bags', 'Clothing', 'Hat', 'Jewelry', 'Perfume', 'Shoes', 'Sunglass', 'Watch'].map((cat) => (
-                        <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <ProductCategoryFields
+                    category={form.category}
+                    subcategory={form.subcategory}
+                    brand={form.brand}
+                    gender={form.gender}
+                    material={form.material}
+                    onChange={patchTaxonomyForm}
+                    canManageCategories={false}
+                  />
                   <div className="relative group/desc">
                     <Textarea 
                       placeholder="Full description..." 
@@ -856,75 +866,92 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
 
             {/* Column 2: Pricing Intelligence */}
             <div className="space-y-4">
-              {/* Vendor Cost Input — untouched logic */}
-              <div className="p-4 rounded-2xl bg-primary/5 border border-primary/10">
+              {/* Vendor Supply Cost Input */}
+              <div className="p-4 rounded-2xl bg-primary/5 border border-primary/10 space-y-3">
                 <div className="space-y-2">
                   <label className="text-[10px] font-black text-muted-foreground uppercase px-1">Your Supply Cost (MWK) *</label>
-                  <Input 
-                    type="text" 
-                    placeholder="0" 
-                    value={form.vendor_cost} 
+                  <Input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="e.g. 15000"
+                    value={form.vendor_cost ? (() => {
+                      const [int, dec] = form.vendor_cost.replace(/,/g, "").split(".");
+                      return (int ? int.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "") + (dec !== undefined ? "." + dec : "");
+                    })() : ""}
                     onChange={e => {
-                      const rawValue = e.target.value.replace(/\D/g, "");
-                      if (!rawValue) {
+                      const rawCost = e.target.value.replace(/,/g, "");
+                      if (!/^\d*\.?\d*$/.test(rawCost)) return;
+                      if (!rawCost) {
                         setForm(f => ({ ...f, vendor_cost: "", price: "" }));
                         return;
                       }
-                      const costNum = parseInt(rawValue, 10);
-                      const formattedCost = costNum.toLocaleString("en-US");
+                      const costNum = parseFloat(rawCost);
                       const pol: any = activePolicy || DEFAULT_POLICY_V3;
-                      const suggestedNum = computeRecommendedPrice({
-                        vendorCost: costNum,
-                        operationsCost,
-                        sellingPrice: 0,
-                        gatewayRate: pol.gateway_rate ?? 3,
-                        cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
-                        marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
-                        markupRate: pol.fsc_markup_rate ?? 15,
-                        commissionRate: pol.commission_rate ?? 8,
-                        platformRate: 0,
-                        reserveRate: 0,
-                        taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
-                        packagingCost: pol.packaging_cost ?? 1000,
-                        deliveryCost: pol.delivery_cost ?? 0,
-                        targetMarginPct: pol.target_margin ?? 15,
-                        roundingIncrement: pol.rounding_increment ?? 1,
-                      }).roundedPrice;
-                      const formattedSuggested = suggestedNum.toLocaleString("en-US");
-                      setForm(f => ({ ...f, vendor_cost: formattedCost, price: formattedSuggested }));
-                    }} 
-                    className="h-12 rounded-xl bg-background border-border/50 font-mono font-bold" 
+                      const suggestedNum = !isNaN(costNum) && costNum > 0
+                        ? computeRecommendedPrice({
+                            vendorCost: costNum,
+                            operationsCost,
+                            sellingPrice: 0,
+                            gatewayRate: pol.gateway_rate ?? 3,
+                            cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                            marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                            markupRate: pol.fsc_markup_rate ?? 15,
+                            commissionRate: pol.commission_rate ?? 8,
+                            platformRate: 0,
+                            reserveRate: 0,
+                            taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+                            packagingCost: pol.packaging_cost ?? 1000,
+                            deliveryCost: pol.delivery_cost ?? 0,
+                            targetMarginPct: pol.target_margin ?? 15,
+                            roundingIncrement: pol.rounding_increment ?? 1,
+                          }).roundedPrice
+                        : 0;
+                      setForm(f => ({
+                        ...f,
+                        vendor_cost: rawCost,
+                        price: suggestedNum > 0 ? suggestedNum.toString() : "",
+                      }));
+                    }}
+                    className="h-12 rounded-xl bg-background border-border/50 font-mono font-bold"
                   />
                 </div>
+                {form.price && parseCostInput(form.price) > 0 && (
+                  <div className="flex items-center justify-between px-2 py-1.5 rounded-xl bg-background/80 border border-primary/15 text-xs">
+                    <span className="text-[10px] font-bold uppercase text-muted-foreground">FSC Storefront Price</span>
+                    <span className="font-mono font-black text-primary">
+                      MWK {Math.round(parseCostInput(form.price)).toLocaleString()}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Live Pricing Intelligence Dashboard */}
               <PricingIntelligenceCard
-                vendorCost={form.vendor_cost ? parseInt(form.vendor_cost.replace(/,/g, ""), 10) : 0}
+                vendorCost={parseCostInput(form.vendor_cost)}
                 operationsCost={operationsCost}
                 currency="MWK"
               />
             </div>
 
-            {/* Column 3: Inventory & Variants */}
+            {/* Column 3: Inventory & Specifications */}
             <div className="space-y-6">
               <div className="space-y-4 p-6 rounded-[2rem] border border-border/50 bg-muted/10 shadow-inner">
                  <label className="text-[10px] font-black text-muted-foreground uppercase tracking-widest px-1">Inventory Mode</label>
                  <div className="flex gap-6 items-center">
                    <div className="flex items-center gap-2">
-                     <input type="radio" checked={form.inventory_mode === "flexible"} onChange={() => setForm(f => ({ ...f, inventory_mode: "flexible" }))} id="flexible" className="w-4 h-4 accent-primary" />
-                     <label htmlFor="flexible" className="text-xs font-black cursor-pointer uppercase tracking-tighter">Flexible</label>
+                     <input type="radio" checked={form.inventory_mode === "flexible"} onChange={() => setForm(f => ({ ...f, inventory_mode: "flexible" }))} id="vendor-flexible" className="w-4 h-4 accent-primary" />
+                     <label htmlFor="vendor-flexible" className="text-xs font-black cursor-pointer uppercase tracking-tighter">Flexible</label>
                    </div>
                    <div className="flex items-center gap-2">
-                     <input type="radio" checked={form.inventory_mode === "fixed"} onChange={() => setForm(f => ({ ...f, inventory_mode: "fixed" }))} id="fixed" className="w-4 h-4 accent-primary" />
-                     <label htmlFor="fixed" className="text-xs font-black cursor-pointer uppercase tracking-tighter">Fixed Stock</label>
+                     <input type="radio" checked={form.inventory_mode === "fixed"} onChange={() => setForm(f => ({ ...f, inventory_mode: "fixed" }))} id="vendor-fixed" className="w-4 h-4 accent-primary" />
+                     <label htmlFor="vendor-fixed" className="text-xs font-black cursor-pointer uppercase tracking-tighter">Fixed Stock</label>
                    </div>
                  </div>
                  
                  {form.inventory_mode === "fixed" ? (
                    <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
                      <label className="text-[9px] font-black uppercase text-muted-foreground">Available Quantity</label>
-                     <Input type="number" value={form.stock_quantity} onChange={e => setForm(f => ({ ...f, stock_quantity: e.target.value }))} className="h-12 rounded-xl bg-background border-border/50" />
+                     <Input type="number" min={0} value={form.stock_quantity} onChange={e => setForm(f => ({ ...f, stock_quantity: e.target.value }))} className="h-12 rounded-xl bg-background border-border/50" />
                    </div>
                  ) : (
                    <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
@@ -940,99 +967,15 @@ function VendorProductDialog({ product, open, onClose, onSave, isNew, operations
                    </div>
                  )}
               </div>
-              
-              <div className="grid grid-cols-1 gap-6">
-                 <div className="space-y-2">
-                    <label className="text-[10px] font-black text-muted-foreground uppercase px-1">Size Variants</label>
-                    <div className="flex gap-2">
-                      <Input value={form.newSize} onChange={e => setForm(f => ({ ...f, newSize: e.target.value }))} onKeyDown={e => e.key === "Enter" && addTag("sizes")} placeholder="Add custom size..." className="h-10 rounded-xl text-xs bg-muted/20" />
-                      <Button size="icon" variant="secondary" className="h-10 w-10 rounded-xl" onClick={() => addTag("sizes")}><Plus className="w-4 h-4" /></Button>
-                    </div>
-                    
-                    {/* Selected size badges */}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {form.sizes.map((s, i) => (
-                        <Badge key={i} variant="secondary" className="gap-2 text-[10px] font-black uppercase px-3 py-1 rounded-lg bg-background border border-border/50 shadow-sm animate-in fade-in zoom-in-95">
-                          {s} <Trash2 className="w-3 h-3 cursor-pointer text-destructive/60 hover:text-destructive transition-colors" onClick={() => removeTag("sizes", i)} />
-                        </Badge>
-                      ))}
-                    </div>
 
-                    {/* Predefined standard size options */}
-                    <div className="space-y-1.5 pt-2 border-t border-border/40">
-                      <span className="text-[9px] font-black uppercase text-muted-foreground/60 tracking-wider">Quick Select Standard Sizes:</span>
-                      <div className="flex flex-wrap gap-1.5 max-h-[110px] overflow-y-auto pr-1 custom-scrollbar">
-                        {STANDARD_SIZES.map((size) => {
-                          const isSelected = form.sizes.includes(size);
-                          return (
-                            <button
-                              key={size}
-                              type="button"
-                              onClick={() => toggleSize(size)}
-                              className={`px-2.5 py-1 text-[9px] font-black uppercase rounded-lg border transition-all duration-200 active:scale-95 ${
-                                isSelected
-                                  ? "bg-primary text-white border-primary shadow-md shadow-primary/10 hover:bg-primary/95"
-                                  : "bg-muted/10 text-muted-foreground border-border/40 hover:border-muted-foreground/30 hover:bg-muted/20"
-                              }`}
-                            >
-                              {size}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                 </div>
-
-                 <div className="space-y-2">
-                    <label className="text-[10px] font-black text-muted-foreground uppercase px-1">Color Variants</label>
-                    <div className="flex gap-2">
-                      <Input value={form.newColor} onChange={e => setForm(f => ({ ...f, newColor: e.target.value }))} onKeyDown={e => e.key === "Enter" && addTag("colors")} placeholder="Add custom color..." className="h-10 rounded-xl text-xs bg-muted/20" />
-                      <Button size="icon" variant="secondary" className="h-10 w-10 rounded-xl" onClick={() => addTag("colors")}><Plus className="w-4 h-4" /></Button>
-                    </div>
-
-                    {/* Selected color badges */}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {form.colors.map((c, i) => (
-                        <Badge key={i} variant="secondary" className="gap-2 text-[10px] font-black uppercase px-3 py-1 rounded-lg bg-background border border-border/50 shadow-sm animate-in fade-in zoom-in-95">
-                          {c} <Trash2 className="w-3 h-3 cursor-pointer text-destructive/60 hover:text-destructive transition-colors" onClick={() => removeTag("colors", i)} />
-                        </Badge>
-                      ))}
-                    </div>
-
-                    {/* Predefined standard color options */}
-                    <div className="space-y-1.5 pt-2 border-t border-border/40">
-                      <span className="text-[9px] font-black uppercase text-muted-foreground/60 tracking-wider">Quick Select Standard Colors:</span>
-                      <div className="flex flex-wrap gap-1.5 max-h-[110px] overflow-y-auto pr-1 custom-scrollbar">
-                        {STANDARD_COLORS.map((color) => {
-                          const isSelected = form.colors.includes(color.name);
-                          const isWhite = color.name.toLowerCase() === "white";
-                          return (
-                            <button
-                              key={color.name}
-                              type="button"
-                              onClick={() => toggleColor(color.name)}
-                              className={`flex items-center gap-1.5 px-2 py-1.5 text-[9px] font-black uppercase rounded-lg border transition-all duration-200 active:scale-95 ${
-                                isSelected
-                                  ? "bg-primary text-white border-primary shadow-md shadow-primary/10 hover:bg-primary/95"
-                                  : "bg-muted/10 text-muted-foreground border-border/40 hover:border-muted-foreground/30 hover:bg-muted/20"
-                              }`}
-                            >
-                              <span
-                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${isWhite ? "border border-muted-foreground/20" : ""}`}
-                                style={{ backgroundColor: color.hex }}
-                              />
-                              {color.name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                 </div>
-              </div>
+              <ProductSpecificationsFields
+                form={form}
+                onChange={patchTaxonomyForm}
+              />
             </div>
           </div>
           
-          <Button disabled={!form.name || !form.vendor_cost || isUploading} onClick={handleSave} className="w-full bg-primary text-white hover:bg-primary/90 font-heading font-black h-14 sm:h-20 text-lg sm:text-2xl rounded-2xl sm:rounded-[2rem] shadow-2xl shadow-primary/30 transition-all hover:scale-[1.005] active:scale-[0.995] flex items-center justify-center gap-3">
+          <Button disabled={isUploading} onClick={handleSave} className="w-full bg-primary text-white hover:bg-primary/90 font-heading font-black h-14 sm:h-20 text-lg sm:text-2xl rounded-2xl sm:rounded-[2rem] shadow-2xl shadow-primary/30 transition-all hover:scale-[1.005] active:scale-[0.995] flex items-center justify-center gap-3">
             {isUploading ? (
               <>
                 <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>

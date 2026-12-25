@@ -1071,12 +1071,19 @@ function VendorForm({ vendor, onSave, onCancel, isLoading }: { vendor?: any; onS
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[9px] font-bold text-muted-foreground/70 uppercase px-1">Business Category</label>
-                  <Input 
-                    placeholder="Shoes / Apparel" 
-                    value={form.category} 
-                    onChange={e => setForm(f => ({ ...f, category: e.target.value }))} 
-                    className="font-body h-11 rounded-xl bg-muted/20 border-border/50" 
-                  />
+                  <Select value={form.category || ""} onValueChange={v => setForm(f => ({ ...f, category: v }))}>
+                    <SelectTrigger className="font-body h-11 rounded-xl bg-muted/20 border-border/50">
+                      <SelectValue placeholder="Select Primary Category" />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-xl">
+                      <SelectItem value="Clothing">Clothing</SelectItem>
+                      <SelectItem value="Shoes">Shoes</SelectItem>
+                      <SelectItem value="Accessories">Accessories</SelectItem>
+                      <SelectItem value="Bags">Bags</SelectItem>
+                      <SelectItem value="Beauty">Beauty</SelectItem>
+                      <SelectItem value="Multi-Category">Multi-Category</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="space-y-1">
                   <label className="text-[9px] font-bold text-muted-foreground/70 uppercase px-1">Partnership Status</label>

@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { motion, AnimatePresence } from "framer-motion";
-import { 
+import {
   Dialog, 
   DialogContent, 
   DialogHeader, 
@@ -26,6 +26,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useRecommendedProducts } from "@/hooks/useRecommendedProducts";
+import { normalizeStringTagArray } from "@/lib/productTaxonomy";
 
 export default function AgentProductsPage() {
   const { toast } = useToast();
@@ -411,7 +412,7 @@ export default function AgentProductsPage() {
               <div className="w-full md:w-1/2 p-8 flex flex-col overflow-y-auto custom-scrollbar bg-card">
                 <div className="mb-6">
                   <Badge className="bg-primary/10 text-primary hover:bg-primary/20 border-0 font-bold mb-3 uppercase tracking-wider text-[10px]">
-                    {selectedProduct.category || 'General'}
+                    {selectedProduct.category || 'General'}{selectedProduct.subcategory ? ` • ${selectedProduct.subcategory}` : ""}
                   </Badge>
                   <DialogTitle className="font-heading text-2xl font-black leading-tight mb-2">
                     {selectedProduct.name}
@@ -431,13 +432,13 @@ export default function AgentProductsPage() {
                     </p>
                   </div>
 
-                  {selectedProduct.sizes && selectedProduct.sizes.length > 0 && (
+                  {normalizeStringTagArray(selectedProduct.sizes).length > 0 && (
                     <div className="space-y-2">
                       <div className="flex items-center gap-2 text-xs font-black uppercase text-muted-foreground tracking-widest">
-                        <Ruler className="w-3.5 h-3.5" /> Available Sizes
+                        <Ruler className="w-3.5 h-3.5" /> Available Sizes{selectedProduct.size_standard ? ` (${selectedProduct.size_standard})` : ""}{selectedProduct.fit_type ? ` · ${selectedProduct.fit_type}` : ""}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {selectedProduct.sizes.map((s: string) => (
+                        {normalizeStringTagArray(selectedProduct.sizes).map((s: string) => (
                           <Badge key={s} variant="outline" className="px-3 h-8 rounded-lg bg-muted/30 border-border/50 font-bold">
                             {s}
                           </Badge>
@@ -446,13 +447,13 @@ export default function AgentProductsPage() {
                     </div>
                   )}
 
-                  {selectedProduct.colors && selectedProduct.colors.length > 0 && (
+                  {normalizeStringTagArray(selectedProduct.colors).length > 0 && (
                     <div className="space-y-2">
                       <div className="flex items-center gap-2 text-xs font-black uppercase text-muted-foreground tracking-widest">
                         <Palette className="w-3.5 h-3.5" /> Available Colours
                       </div>
                       <div className="flex flex-wrap gap-3">
-                        {selectedProduct.colors.map((c: string) => (
+                        {normalizeStringTagArray(selectedProduct.colors).map((c: string) => (
                           <div key={c} className="flex items-center gap-2">
                             <div 
                               className="w-5 h-5 rounded-full border-2 border-background shadow-md" 
