@@ -57,7 +57,7 @@ function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
   const category = product?.category || "Product";
   if (allImageUrls.length > 1) {
     return allImageUrls.map((url, idx) => {
-      const color = declaredColors[idx] || `Variation ${idx + 1}`;
+      const color = declaredColors[idx] || `Photo ${idx + 1}`;
       return {
         url,
         details: {
@@ -65,28 +65,15 @@ function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
           name: `${color} ${category}`.trim(),
           primaryColor: color,
           garmentType: category,
-          confidence: 85,
+          confidence: 88,
           view: "Front",
+          hasPhotoProof: true,
         },
       };
     });
   }
-  if (allImageUrls.length === 1 && declaredColors.length > 1) {
-    return declaredColors.map((color, idx) => ({
-      url: allImageUrls[0],
-      details: {
-        variationId: idx + 1,
-        name: `${color} ${category}`.trim(),
-        primaryColor: color,
-        targetColorOverride: idx > 0 ? color : undefined,
-        garmentType: category,
-        confidence: 88,
-        view: "Front",
-        isRecolorVariant: idx > 0,
-      },
-    }));
-  }
   if (allImageUrls.length === 1) {
+    // Only show real photographed item — never clone the first photo into misleading fake colour cards
     const color = declaredColors[0] || product?.name || "Original";
     return [{
       url: allImageUrls[0],
@@ -97,6 +84,7 @@ function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
         garmentType: category,
         confidence: 95,
         view: "Front",
+        hasPhotoProof: true,
       },
     }];
   }
@@ -115,6 +103,7 @@ export function VariationSelector({
   isGenerating?: boolean;
 }) {
   const [variations, setVariations] = useState<any[]>([]);
+  const [unpicturedColors, setUnpicturedColors] = useState<string[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [rescanNonce, setRescanNonce] = useState(0);
@@ -126,6 +115,7 @@ export function VariationSelector({
 
   useEffect(() => {
     setVariations([]);
+    setUnpicturedColors([]);
     setSelectedIds(new Set());
     onVariationsChange([]);
 
@@ -153,24 +143,39 @@ export function VariationSelector({
         });
 
         if (error) throw error;
-        const resolvedVariants =
+        const rawResolved =
           Array.isArray(data?.variants) && data.variants.length > 0
             ? data.variants
             : buildFallbackVariations(product, allImageUrls);
 
+        // Guarantee only 100% real photographed variants appear in the selectable grid
+        const verifiedVariants = rawResolved.filter((v: any) => !v?.details?.isRecolorVariant && v?.details?.hasPhotoProof !== false);
+        const finalList = verifiedVariants.length > 0 ? verifiedVariants : rawResolved.slice(0, 1);
+
+        const reportedMissing: string[] = Array.isArray(data?.unpicturedColors)
+          ? data.unpicturedColors
+          : Array.isArray(data?.analysis?.unpicturedColors)
+            ? data.analysis.unpicturedColors
+            : declaredColors.filter(
+                (dc) => !finalList.some((v: any) => String(v?.details?.primaryColor || "").toLowerCase().includes(dc.toLowerCase()))
+              );
+
         if (isMounted) {
-          // Select ALL detected/declared colour variations by default so none are silently skipped
-          const allIds = new Set<number>(resolvedVariants.map((_: any, i: number) => i));
-          setVariations(resolvedVariants);
+          const allIds = new Set<number>(finalList.map((_: any, i: number) => i));
+          setVariations(finalList);
+          setUnpicturedColors(reportedMissing);
           setSelectedIds(allIds);
-          onVariationsChange(resolvedVariants);
+          onVariationsChange(finalList);
         }
       } catch (err: any) {
-        console.error("Failed to detect variations, using catalogue images/colours fallback:", err);
+        console.error("Failed to detect variations, using catalogue images fallback:", err);
         if (isMounted) {
           const fallback = buildFallbackVariations(product, allImageUrls);
           const allIds = new Set<number>(fallback.map((_: any, i: number) => i));
           setVariations(fallback);
+          setUnpicturedColors(
+            allImageUrls.length === 1 && declaredColors.length > 1 ? declaredColors.slice(1) : []
+          );
           setSelectedIds(allIds);
           onVariationsChange(fallback);
         }
@@ -267,8 +272,8 @@ export function VariationSelector({
 
       <p className="text-xs text-muted-foreground font-body">
         {variations.length > 1
-          ? `Detected ${variations.length} colour variations across your product photos/specs. All selected colours will be generated:`
-          : "Primary colour variation ready:"}
+          ? `Detected ${variations.length} real photographed colour variations. Only visually verified colours are shown:`
+          : "Primary photographed colour variation ready:"}
       </p>
 
       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
@@ -334,6 +339,15 @@ export function VariationSelector({
           );
         })}
       </div>
+
+      {unpicturedColors.length > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
+          <p className="leading-snug">
+            <strong>Listed in specs without a matching photo:</strong> {unpicturedColors.join(", ")}. Excluded automatically so we never confuse customers by generating unverified colours. Upload photos of these colours and click <strong>Re-scan</strong> to include them.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

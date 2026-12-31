@@ -92,12 +92,12 @@ serve(async (req) => {
     );
 
     const hashData = new TextEncoder().encode(
-      `v3_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
+      `v4_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
     );
     const hashBuffer = await crypto.subtle.digest("SHA-256", hashData);
-    const cacheKey = "decompose_v3_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const cacheKey = "decompose_v4_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
 
-    console.log(`[decompose-image] Starting for ${allImageUrls.length} image(s), declaredColors=${JSON.stringify(declaredColors)}. Cache key: ${cacheKey}`);
+    console.log(`[decompose-image] Starting v4 for ${allImageUrls.length} image(s), declaredColors=${JSON.stringify(declaredColors)}. Cache key: ${cacheKey}`);
 
     if (!forceRegenerate) {
       const { data: cached } = await supabase.from("ugc_cache").select("metadata").eq("cache_key", cacheKey).maybeSingle();
@@ -107,6 +107,7 @@ serve(async (req) => {
           success: true,
           analysis: cached.metadata.analysis,
           variants: cached.metadata.variants,
+          unpicturedColors: Array.isArray(cached.metadata.unpicturedColors) ? cached.metadata.unpicturedColors : [],
           cached: true,
         }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
@@ -122,30 +123,37 @@ serve(async (req) => {
       "qwen-vl-max",
     ]));
 
-    async function callQwenVision(targetUrl: string): Promise<any> {
+    async function callQwenVision(targetUrl: string, isSubRegion = false): Promise<any> {
+      const regionNote = isSubRegion
+        ? "This image is a zoomed section of a larger fashion collage containing additional colour variants on mannequins, hangers, or flat-lays. Detect EVERY SINGLE garment/item visible in this section."
+        : "CRITICAL: Many product photos are COLLAGES combining a large main model on one side AND a grid of smaller colour-variant garments/dresses/shoes on mannequins or white background on the other side! Scan the ENTIRE image — left, center, right, top row, middle row, bottom row — and return EVERY SINGLE distinct physical garment/colour visible (even smaller grid thumbnails!).";
+
       const colorHint = declaredColors.length > 0
-        ? `Catalog product "${productName || productCategory || 'Item'}" declares these available colours: ${declaredColors.join(", ")}. Match detected colours accurately.`
+        ? `Catalog product "${productName || productCategory || 'Item'}" (reference specs only — do NOT invent colours that are not visually present in the photo; only label colours you ACTUALLY see): ${declaredColors.join(", ")}.`
         : `Catalog product: "${productName || productCategory || 'Item'}".`;
 
-      const prompt = `You are an elite fashion catalog analyst. Analyze this product photo to detect all physical garment/product variations shown.
+      const prompt = `You are an elite fashion catalog analyst. Detect ALL physical garment/product colour variations visually present in this image.
+${regionNote}
 ${colorHint}
 
-YOUR GOAL: Identify every full physical garment, outfit (including top + trousers/skirt together!), or footwear item shown and return its exact colour name, garment type, view ("front", "back", or "side"), and normalized 2D bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale).
+YOUR GOAL: Return every distinct physical garment, outfit (top + bottom together), or shoe item ACTUALLY VISIBLE in the photo, with its exact visual colour name, garment type, view ("front", "back", or "side"), and TIGHT normalized 2D bounding box [ymin, xmin, ymax, xmax] (0 to 1000 scale).
 
 CRITICAL RULES:
-- For a two-piece outfit or suit/dress on a mannequin or hanger, the bounding box MUST cover the ENTIRE outfit from top collar/shoulders down to the bottom trousers/skirt hem! NEVER chop off the bottoms.
-- Distinguish FRONT vs BACK views accurately ("view": "front" or "back").
-- Do NOT invent tiny partial sliver boxes narrower than 120 units (12%) or shorter than 180 units (18%).
-- Use specific real colour names: "Sky Blue", "Jet Black", "Ivory White", "Camel Brown", "Olive Green", "Forest Green", "Dusty Pink", "Navy Blue", "Burgundy Wine", "Cream Beige", "Rust Brown", "Royal Blue", etc.
-- Order items strictly from LEFT to RIGHT, TOP to BOTTOM.
+- NEVER stop after the hero/largest model if there are smaller colour-variant thumbnails beside or below it! List ALL of them (e.g. if there are 1 hero + 6 smaller dresses = 7 items total!).
+- Keep EVERY box_2d TIGHT to that single garment/mannequin so neighboring dresses in a collage do NOT bleed into the crop edge!
+- For a full dress or two-piece outfit, cover from collar/shoulders down to hem.
+- Only report colours you 100% visually SEE in this image. Never fabricate unpictured colours.
+- Use specific real colour names: "Burgundy Wine", "Jet Black", "Forest Green", "Olive Green", "Emerald Green", "Ivory White", "Cream Beige", "Dusty Pink", "Navy Blue", "Royal Blue", "Sky Blue", "Charcoal Grey", "Mustard Yellow", "Rust Brown", "Camel Brown", etc.
+- Order items LEFT to RIGHT, TOP to BOTTOM.
+- If the layout is a hero + grid, use "arrangement": "collage_grid". Otherwise use "single", "horizontal_N", "vertical_N", or "grid_RxC".
 
 Return ONLY valid JSON (no markdown, no explanation):
 {
-  "totalPhysicalCount": 2,
-  "arrangement": "horizontal_2",
+  "totalPhysicalCount": 7,
+  "arrangement": "collage_grid",
   "items": [
-    { "position": 1, "name": "Forest Green", "garmentType": "Two Piece Set", "view": "front", "box_2d": [50, 40, 960, 480], "confidence": 96 },
-    { "position": 2, "name": "Jet Black", "garmentType": "Two Piece Set", "view": "front", "box_2d": [50, 520, 960, 960], "confidence": 95 }
+    { "position": 1, "name": "Burgundy Wine", "garmentType": "Dress", "view": "front", "box_2d": [40, 15, 960, 395], "confidence": 97 },
+    { "position": 2, "name": "Forest Green", "garmentType": "Dress", "view": "front", "box_2d": [40, 410, 490, 595], "confidence": 94 }
   ]
 }`;
 
@@ -267,8 +275,8 @@ Return ONLY valid JSON (no markdown, no explanation):
           const [ymin, xmin, ymax, xmax] = it.box_2d.map(Number);
           const boxW = xmax - xmin;
           const boxH = ymax - ymin;
-          // Reject degenerate slivers (< 12% width or < 18% height)
-          if (!Number.isFinite(boxW) || !Number.isFinite(boxH) || boxW < 120 || boxH < 180) {
+          // Allow smaller grid thumbnails inside 3-5 column collages while still rejecting tiny noise slivers
+          if (!Number.isFinite(boxW) || !Number.isFinite(boxH) || boxW < 70 || boxH < 110) {
             console.warn(`[decompose-image] Skipping sliver box_2d for "${it.name}": [${it.box_2d.join(',')}]`);
             return false;
           }
@@ -283,8 +291,100 @@ Return ONLY valid JSON (no markdown, no explanation):
         view: "front",
       }]);
 
-      // Single item in this uploaded image: no need to crop full image — use clean original URL directly!
-      if (effectiveItems.length === 1 && (physicalCount <= 1 || arrangement === "single")) {
+      // Helper to upload a decoded crop region temporarily for a focused second-pass collage sweep
+      async function runSubRegionSweepIfUnderDetected(
+        decoded: any,
+        W: number,
+        H: number,
+        currentItems: any[]
+      ): Promise<any[]> {
+        if (currentItems.length !== 1 || !Array.isArray(currentItems[0]?.box_2d) || currentItems[0].box_2d.length !== 4) {
+          return currentItems;
+        }
+        const [ymin, xmin, ymax, xmax] = currentItems[0].box_2d.map(Number);
+        const rightGap = 1000 - xmax;
+        const leftGap = xmin;
+        const bottomGap = 1000 - ymax;
+
+        let subBox: { x: number; y: number; w: number; h: number } | null = null;
+        if (rightGap >= 300) {
+          const startX = Math.max(0, Math.round((xmax / 1000) * W) - Math.round(W * 0.02));
+          subBox = { x: startX, y: 0, w: W - startX, h: H };
+        } else if (leftGap >= 300) {
+          const endX = Math.min(W, Math.round((xmin / 1000) * W) + Math.round(W * 0.02));
+          subBox = { x: 0, y: 0, w: endX, h: H };
+        } else if (bottomGap >= 300) {
+          const startY = Math.max(0, Math.round((ymax / 1000) * H) - Math.round(H * 0.02));
+          subBox = { x: 0, y: startY, w: W, h: H - startY };
+        }
+        if (!subBox || subBox.w < 100 || subBox.h < 100) return currentItems;
+
+        try {
+          console.log(`[decompose-image] Under-detected collage (${currentItems.length} item). Running second-pass sweep on unscanned region...`);
+          const subCrop = decoded.clone().crop(subBox.x, subBox.y, subBox.w, subBox.h);
+          const subPng = await subCrop.encode(1);
+          const subFile = `decomposed/tmp_${cacheKey}_img${imgIdx + 1}_sweep.png`;
+          const { error: subUpErr } = await supabase.storage
+            .from("ugc-assets")
+            .upload(subFile, subPng, { contentType: "image/png", upsert: true });
+          if (subUpErr) return currentItems;
+
+          const subUrl = supabase.storage.from("ugc-assets").getPublicUrl(subFile).data.publicUrl;
+          const subResult = await callQwenVision(subUrl, true);
+          const subItems: any[] = Array.isArray(subResult?.items) ? subResult.items : [];
+          if (subItems.length === 0) return currentItems;
+
+          const mappedSub = subItems
+            .filter((it) => Array.isArray(it?.box_2d) && it.box_2d.length === 4)
+            .map((it) => {
+              const [sy1, sx1, sy2, sx2] = it.box_2d.map(Number);
+              const absX1 = subBox!.x + (sx1 / 1000) * subBox!.w;
+              const absY1 = subBox!.y + (sy1 / 1000) * subBox!.h;
+              const absX2 = subBox!.x + (sx2 / 1000) * subBox!.w;
+              const absY2 = subBox!.y + (sy2 / 1000) * subBox!.h;
+              return {
+                ...it,
+                box_2d: [
+                  Math.round((absY1 / H) * 1000),
+                  Math.round((absX1 / W) * 1000),
+                  Math.round((absY2 / H) * 1000),
+                  Math.round((absX2 / W) * 1000),
+                ],
+              };
+            })
+            .filter((it) => {
+              const [y1, x1, y2, x2] = it.box_2d;
+              if (x2 - x1 < 70 || y2 - y1 < 110) return false;
+              // Skip if center overlaps hero box from pass 1 (avoid duplicate hero crop)
+              const cx = (x1 + x2) / 2;
+              const cy = (y1 + y2) / 2;
+              if (cx >= xmin && cx <= xmax && cy >= ymin && cy <= ymax) return false;
+              return true;
+            });
+
+          // Clean up temporary sweep image best-effort
+          supabase.storage.from("ugc-assets").remove([subFile]).catch(() => {});
+
+          if (mappedSub.length > 0) {
+            console.log(`[decompose-image] Second-pass sweep recovered ${mappedSub.length} additional colour variant(s)!`);
+            return [...currentItems, ...mappedSub];
+          }
+        } catch (sweepErr) {
+          console.warn("[decompose-image] Second-pass sweep failed:", sweepErr);
+        }
+        return currentItems;
+      }
+
+      const singleBoxLeavesLargeRegion = (() => {
+        if (effectiveItems.length !== 1) return false;
+        const b = effectiveItems[0]?.box_2d;
+        if (!Array.isArray(b) || b.length !== 4) return false;
+        const [ymin, xmin, ymax, xmax] = b.map(Number);
+        return (1000 - xmax >= 300) || (xmin >= 300) || (1000 - ymax >= 300);
+      })();
+
+      // Single item filling the whole photo: use clean original URL directly (no crop needed)
+      if (effectiveItems.length === 1 && !singleBoxLeavesLargeRegion && (physicalCount <= 1 || arrangement === "single")) {
         const item = effectiveItems[0];
         const colorName = String(item.name || declaredColors[imgIdx] || "Default").trim();
         const garmentType = String(item.garmentType || productCategory || "Product").trim();
@@ -299,12 +399,13 @@ Return ONLY valid JSON (no markdown, no explanation):
             confidence: Number(item.confidence) || 94,
             view: "Front",
             sourceImageIndex: imgIdx,
+            hasPhotoProof: true,
           }
         });
         continue;
       }
 
-      // Composite collage inside this image: decode & crop each valid item
+      // Composite collage inside this image: decode, optionally sweep unscanned grid, & tightly crop each real item
       try {
         const imgRes = await fetch(srcUrl, { signal: AbortSignal.timeout(15000) });
         if (!imgRes.ok) throw new Error(`HTTP ${imgRes.status} fetching ${srcUrl}`);
@@ -312,17 +413,22 @@ Return ONLY valid JSON (no markdown, no explanation):
         const decodedImage = await Image.decode(imgBuffer);
         const W = decodedImage.width;
         const H = decodedImage.height;
-        const fallbackSections = getCropSections(arrangement, effectiveItems.length, W, H);
 
-        for (let i = 0; i < effectiveItems.length; i++) {
-          const itemMeta = effectiveItems[i];
+        const sweptItems = singleBoxLeavesLargeRegion
+          ? await runSubRegionSweepIfUnderDetected(decodedImage, W, H, effectiveItems)
+          : effectiveItems;
+
+        const fallbackSections = getCropSections(arrangement, sweptItems.length, W, H);
+
+        for (let i = 0; i < sweptItems.length; i++) {
+          const itemMeta = sweptItems[i];
           let section: CropBox;
           if (Array.isArray(itemMeta.box_2d) && itemMeta.box_2d.length === 4) {
             const [ymin, xmin, ymax, xmax] = itemMeta.box_2d.map(Number);
             const x = Math.max(0, Math.min(W - 1, Math.round((xmin / 1000) * W)));
             const y = Math.max(0, Math.min(H - 1, Math.round((ymin / 1000) * H)));
-            const w = Math.max(Math.round(W * 0.14), Math.min(W - x, Math.round(((xmax - xmin) / 1000) * W)));
-            const h = Math.max(Math.round(H * 0.2), Math.min(H - y, Math.round(((ymax - ymin) / 1000) * H)));
+            const w = Math.max(40, Math.min(W - x, Math.round(((xmax - xmin) / 1000) * W)));
+            const h = Math.max(60, Math.min(H - y, Math.round(((ymax - ymin) / 1000) * H)));
             section = { x, y, w, h };
           } else {
             section = fallbackSections[i] || fallbackSections[0] || { x: 0, y: 0, w: W, h: H };
@@ -367,6 +473,7 @@ Return ONLY valid JSON (no markdown, no explanation):
               confidence: Number(itemMeta.confidence) || 94,
               view: "Front",
               sourceImageIndex: imgIdx,
+              hasPhotoProof: true,
               section,
             }
           });
@@ -423,45 +530,31 @@ Return ONLY valid JSON (no markdown, no explanation):
       }
     }];
 
-    // If product has multiple declared colours in DB (e.g., ["Black", "Red", "Light Blue", "Navy"])
-    // and only a subset were physically photographed in the image(s), generate explicit colour-override variants
-    // so EVERY declared colour variation is processed rather than silently dropped!
-    if (declaredColors.length > 1) {
-      const baseVariant = finalVariants[0];
-      const baseType = baseVariant?.details?.garmentType || productCategory || "Product";
-      const enriched: any[] = [...finalVariants];
-
+    // Strict 100% photo accuracy: NEVER clone the first colour's photo to fabricate unpictured spec variants!
+    // Instead, track any declared DB colours that were not visually found in any uploaded photo separately
+    // so the UI warns the team rather than showing misleading duplicate thumbnails to customers.
+    const unpicturedColors: string[] = [];
+    if (declaredColors.length > 0) {
       for (const declColor of declaredColors) {
-        const alreadyCovered = enriched.some((v) =>
+        const covered = finalVariants.some((v) =>
           colorMatches(v.details?.primaryColor || "", declColor)
         );
-        if (!alreadyCovered) {
-          enriched.push({
-            url: baseVariant.url,
-            details: {
-              variationId: enriched.length + 1,
-              name: `${declColor} ${baseType}`.trim(),
-              primaryColor: declColor,
-              targetColorOverride: declColor,
-              sourceImageColor: baseVariant.details?.sourceImageColor || baseVariant.details?.primaryColor || "",
-              garmentType: baseType,
-              confidence: 92,
-              view: "Front",
-              isRecolorVariant: true,
-            }
-          });
+        if (!covered) {
+          unpicturedColors.push(declColor);
         }
       }
-      finalVariants = enriched.map((v, idx) => ({
-        ...v,
-        details: { ...v.details, variationId: idx + 1 },
-      }));
     }
+
+    finalVariants = finalVariants.map((v, idx) => ({
+      ...v,
+      details: { ...v.details, variationId: idx + 1, hasPhotoProof: true },
+    }));
 
     const summaryAnalysis = {
       ...(analyses[0] || {}),
       sourceImageCount: allImageUrls.length,
       distinctColorCount: finalVariants.length,
+      unpicturedColors,
       garments: finalVariants.map((v) => v.details),
     };
 
@@ -470,6 +563,7 @@ Return ONLY valid JSON (no markdown, no explanation):
       metadata: {
         analysis: summaryAnalysis,
         variants: finalVariants,
+        unpicturedColors,
         timestamp: new Date().toISOString(),
       }
     });
@@ -478,6 +572,7 @@ Return ONLY valid JSON (no markdown, no explanation):
       success: true,
       analysis: summaryAnalysis,
       variants: finalVariants,
+      unpicturedColors,
     }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
   } catch (error: any) {

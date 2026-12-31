@@ -3863,18 +3863,22 @@ Deno.serve(async (req) => {
 
         // --- STAGE 3: SUBMIT ASYNC MOTION JOB (polled by client via check-video-status) ---
         console.log("Stage 3: Submitting async AI Video Motion job...");
-        const customMotion = body.wanxMotionPrompt || body.fashionDirection || body.sceneMotion || "";
+        const customMotion = (body.wanxMotionPrompt || body.fashionDirection || body.sceneMotion || "").trim();
+        const isSilentTrend = body.performanceMode === "trend_action_only";
         const motionDirective = customMotion
           ? customMotion
           : `A ${avatarEthnicity || "African"} ${avatarGender || "model"} professional fashion model walking forward in a smooth catwalk stride, gently turning to showcase ${productName}, ending with a natural editorial pose.`;
-        const videoPrompt = `Professional fashion showcase video. Model: ${avatarEthnicity || "African"} ${avatarGender || "model"}. Outfit: ${productName} (${productDescription || productName}). Motion: ${motionDirective}. Smooth, elegant runway camera movement, high fashion editorial lighting.`;
+        const speechDirective = isSilentTrend
+          ? "The model performs silently to music with natural facial expression (no speaking or lip movement required)."
+          : "";
+        const videoPrompt = `Professional fashion showcase video. Model: ${avatarEthnicity || "African"} ${avatarGender || "model"}. Outfit: ${productName} (${productDescription || productName}) — preserve exact garment design, colour, cut, and details with zero alteration. Perform this exact action/trend choreography: ${motionDirective}. ${speechDirective} Smooth, realistic camera movement, high fashion editorial lighting.`.replace(/\s+/g, " ").trim();
 
         const submitted = await submitVideoJobAsync(
           { falKey: FAL_KEY, qwenKey: QWEN_API_KEY },
           persistedMasterUrl,
           videoPrompt,
           avatarGender,
-          scriptText || "",
+          isSilentTrend ? "" : (scriptText || ""),
           Number(body.duration) || 5
         );
 
@@ -4213,8 +4217,14 @@ Deno.serve(async (req) => {
         productName, productCategory, productPrice, currency,
         platform = "tiktok",
         musicStyle = "afrobeats",
-        contentGoal = "new_arrival"
+        contentGoal = "new_arrival",
+        performanceMode = "speaking_and_action",
+        trendDirection = "",
+        customMotionPrompt = "",
       } = body;
+
+      const isTrendOnly = performanceMode === "trend_action_only";
+      const isVoiceover = performanceMode === "voiceover_showcase";
 
       // Platform-specific creative directives
       const platformDirectives: Record<string, string> = {
@@ -4224,9 +4234,19 @@ Deno.serve(async (req) => {
       };
       const platformDirective = platformDirectives[platform] || platformDirectives["tiktok"];
 
+      const customActionBlock = (trendDirection || customMotionPrompt)
+        ? `REQUESTED MODEL ACTION / TREND CHOREOGRAPHY (PRIORITY — MUST FOLLOW CLOSELY):\n- Action brief: "${trendDirection || customMotionPrompt}"\n- Video motion prompt cue: "${customMotionPrompt || trendDirection}"\nBuild EVERY scene around faithfully directing the model to perform this requested action/trend while keeping the exact garment colour, silhouette, and design 100% consistent.`
+        : "";
+
+      const performanceDirective = isTrendOnly
+        ? `PERFORMANCE MODE: TREND / ACTION ONLY (NO SPOKEN DIALOGUE). The model does NOT talk or lip-sync. Set "lipSyncScript": "" and every scene's "dialogue" and "lipSyncCue" to "". Focus 100% on visual choreography, beat-sync cues, camera angles, on-screen text overlays, and a crisp "masterMotionPrompt".`
+        : isVoiceover
+          ? `PERFORMANCE MODE: VOICEOVER + RUNWAY SHOWCASE. Write spoken voiceover lines while keeping the model's visual action focused on styling/poses/movement.`
+          : `PERFORMANCE MODE: SPEAKING + ACTION. Direct both crisp spoken lines AND synchronized physical movement/trend actions.`;
+
       const prompt = `You are a Senior Fashion Social Media Creative Director and Performance Marketing Copywriter for a premium fashion retail brand (Forgiven Shopping Centre, Lilongwe, Malawi).
 
-Generate a complete viral short-form video script for the following product:
+Generate a complete viral short-form video script & action brief for the following product:
 Product: "${productName}"
 Category: ${productCategory}
 Price: ${currency} ${productPrice}
@@ -4235,6 +4255,8 @@ Music Style: ${musicStyle}
 Content Goal: ${contentGoal}
 
 ${platformDirective}
+${performanceDirective}
+${customActionBlock}
 
 CREATIVE BRIEF:
 You are directing a real professional fashion content creator. The video must feel like premium, platform-native fashion content that organically sells the product — never a corporate advertisement. The PRODUCT is the hero. The model is the performer. The script is the director.
@@ -4245,14 +4267,14 @@ Options: curiosity | problem-solution | transformation tease | unexpected claim 
 SCENE STRUCTURE (exactly 5 scenes):
 Scene 1 — HOOK (2-3s): Pattern-interrupt. Stop the scroll within the first second. Do NOT open with 'Hey guys'.
 Scene 2 — REVEAL (2-3s): Natural product or fashion reveal. First look at the item on the model.
-Scene 3 — SHOWCASE (3-4s): Fashion showcase. Model moves confidently. Highlight key garment/product features.
+Scene 3 — SHOWCASE (3-4s): Fashion showcase / peak trend moment. Model performs the action/choreography confidently. Highlight key garment/product features.
 Scene 4 — BENEFIT/DETAIL (2-3s): Styling versatility, fabric quality, genuine value point, or honest social proof only.
 Scene 5 — CTA (2-3s): Natural call-to-action. Platform-appropriate. Urgency only if legitimately supported.
 
-FASHION MOTION RULES (for wanxMotionPrompt field — CRITICAL):
-The wanxMotionPrompt describes EXACTLY what the model physically does in that scene. Must use REALISTIC PROFESSIONAL FASHION BEHAVIOR ONLY.
-✅ ALLOWED: professional runway walk, confident catwalk stride, controlled 360-degree spin, garment reveal turn, fabric showcase movement, editorial pose, direct-to-camera presentation, close-up detail reveal, slow push-in on garment, model walking toward camera, model turning to reveal garment, natural hair or fabric movement, over-shoulder glance, jewelry detail reveal, handbag presentation, shoe showcase, perfume reveal, outfit adjustment
-❌ STRICTLY FORBIDDEN in wanxMotionPrompt: jumping, stunts, acrobatics, random dancing, TikTok trend dances, martial-art-like movements, throwing objects, running, falling, repeated uncontrolled spinning, exaggerated gestures, unnatural body contortions, morphing clothing, changing garment color or design
+MOTION & TREND CHOREOGRAPHY RULES (for masterMotionPrompt and wanxMotionPrompt):
+Describe EXACTLY what the model physically does so an AI video generator can execute it faithfully and naturally.
+✅ ALLOWED: requested TikTok trend choreography, smooth transition snaps, rhythmic beat-sync grooves, fit-check spins, mirror GRWM actions, professional runway walk, confident catwalk stride, controlled 360-degree spin, garment reveal turn, fabric showcase movement, editorial pose, direct-to-camera presentation, close-up detail reveal, slow push-in on garment, over-shoulder glance, jewelry/handbag/shoe/perfume showcase
+❌ STRICTLY FORBIDDEN: dangerous stunts, falling, extreme acrobatics, martial-art movements, throwing objects, unnatural body contortions, morphing clothing, changing garment color or design
 
 MARKETING INTEGRITY:
 - Never fabricate sales numbers, customer counts, reviews, scarcity, or availability
@@ -4264,19 +4286,21 @@ Return ONLY a valid JSON object. No markdown. No explanation. No code block wrap
 Exact required schema:
 {
   "title": "Catchy viral video title",
-  "hook": "First 1-3 second scroll-stopping statement",
+  "hook": "First 1-3 second scroll-stopping visual/spoken hook",
   "platform": "${platform}",
+  "performanceMode": "${performanceMode}",
+  "masterMotionPrompt": "Concise 8-18 word main choreography prompt summarizing the exact action/trend the model performs in the video",
   "musicPrompt": "Music direction: genre, energy level, BPM range, mood, and key moment cues (example: beat drop at product reveal, soft build during showcase)",
-  "lipSyncScript": "Complete concatenated spoken dialogue from ALL scenes in sequence — only the words the model actually speaks aloud, nothing else",
+  "lipSyncScript": "${isTrendOnly ? "" : "Complete concatenated spoken dialogue from ALL scenes in sequence — only the words the model actually speaks aloud, nothing else"}",
   "scenes": [
     {
       "scene": 1,
       "duration": "3s",
       "direction": "Visual production direction for this scene (same intent as fashionDirection — preserved for system compatibility)",
       "fashionDirection": "Detailed production note: what the model does physically, how the camera moves, what the viewer sees, what emotion is conveyed",
-      "wanxMotionPrompt": "Concise 5-10 word motion directive for AI video model — realistic fashion behavior only (example: confident runway walk toward camera)",
-      "dialogue": "Exact words the model speaks aloud — short, punchy, lipsync-ready, maximum 15 words per scene",
-      "lipSyncCue": "Complete verbatim TTS-ready spoken line for this scene",
+      "wanxMotionPrompt": "Concise 6-14 word motion directive for AI video model matching the requested action/trend",
+      "dialogue": "${isTrendOnly ? "" : "Exact words the model speaks aloud — short, punchy, lipsync-ready, maximum 15 words per scene"}",
+      "lipSyncCue": "${isTrendOnly ? "" : "Complete verbatim TTS-ready spoken line for this scene"}",
       "musicCue": "What the music is doing in this scene (example: beat builds, drop hits, soft melody, silence for effect)",
       "text_overlay": "On-screen caption text (maximum 5 words)"
     }

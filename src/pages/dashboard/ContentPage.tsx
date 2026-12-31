@@ -871,27 +871,15 @@ function buildProductVariationFallbacks(prod: any): any[] {
       url,
       details: {
         variationId: idx + 1,
-        primaryColor: rawColors[idx] || `Variation ${idx + 1}`,
+        primaryColor: rawColors[idx] || `Photo ${idx + 1}`,
         garmentType: prod.category || "Product",
-        name: `${rawColors[idx] || `Variation ${idx + 1}`} ${prod.category || "Product"}`.trim(),
-      },
-    }));
-  }
-  if (urls.length === 1 && rawColors.length > 1) {
-    return rawColors.map((color, idx) => ({
-      url: urls[0],
-      details: {
-        variationId: idx + 1,
-        primaryColor: color,
-        targetColorOverride: idx > 0 ? color : undefined,
-        isRecolorVariant: idx > 0,
-        garmentType: prod.category || "Product",
-        name: `${color} ${prod.category || "Product"}`.trim(),
+        name: `${rawColors[idx] || `Photo ${idx + 1}`} ${prod.category || "Product"}`.trim(),
+        hasPhotoProof: true,
       },
     }));
   }
   return urls.length > 0
-    ? [{ url: urls[0], details: { variationId: 1, primaryColor: rawColors[0] || "Original", garmentType: prod.category || "Product" } }]
+    ? [{ url: urls[0], details: { variationId: 1, primaryColor: rawColors[0] || "Original", garmentType: prod.category || "Product", hasPhotoProof: true } }]
     : [];
 }
 
@@ -934,6 +922,9 @@ function UGCStudio() {
   const [scriptPlatform, setScriptPlatform] = useState<"tiktok" | "instagram_reels" | "youtube_shorts">("tiktok");
   const [scriptMusicStyle, setScriptMusicStyle] = useState("afrobeats");
   const [scriptContentGoal, setScriptContentGoal] = useState("new_arrival");
+  const [performanceMode, setPerformanceMode] = useState<"speaking_and_action" | "trend_action_only" | "voiceover_showcase">("speaking_and_action");
+  const [trendDirection, setTrendDirection] = useState("");
+  const [customMotionPrompt, setCustomMotionPrompt] = useState("");
   const [audioTrackUrl, setAudioTrackUrl] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1056,6 +1047,9 @@ function UGCStudio() {
           platform: scriptPlatform,
           musicStyle: scriptMusicStyle,
           contentGoal: scriptContentGoal,
+          performanceMode,
+          trendDirection: trendDirection.trim(),
+          customMotionPrompt: customMotionPrompt.trim(),
         },
       });
       if (error) throw error;
@@ -1064,17 +1058,21 @@ function UGCStudio() {
       if (data?.scriptData) {
         setScriptData(data.scriptData);
         const sd = data.scriptData;
+        const generatedMotion = sd.masterMotionPrompt || sd.scenes?.[0]?.wanxMotionPrompt || "";
+        if (generatedMotion) {
+          setCustomMotionPrompt((prev) => prev.trim() || generatedMotion);
+        }
         const lines = [`## ${sd.title || "UGC Script"}`, "", `**Hook:** ${sd.hook || ""}`, ""];
         
         sd.scenes?.forEach((s: any, i: number) => {
           const sceneNum = s.scene || s.scene_number || (i + 1);
           const duration = s.duration || s.time || "3s";
-          const direction = s.direction || s.visual || s.description || "Visual direction";
-          const dialogue = s.dialogue || s.script || s.content || "Script line";
+          const direction = s.direction || s.fashionDirection || s.visual || s.description || "Visual direction";
+          const dialogue = s.dialogue || s.script || s.content || "";
           
           lines.push(`### Scene ${sceneNum} (${duration})`);
           lines.push(`*${direction}*`);
-          lines.push(`**Creator:** "${dialogue}"`);
+          if (dialogue) lines.push(`**Creator:** "${dialogue}"`);
           if (s.text_overlay || s.overlay) lines.push(`📝 Text overlay: ${s.text_overlay || s.overlay}`);
           lines.push("");
         });
@@ -1082,7 +1080,7 @@ function UGCStudio() {
         if (sd.cta) lines.push(`**CTA:** ${sd.cta}`);
         if (sd.hashtags?.length) lines.push(`\n${sd.hashtags.map((h: string) => `#${h}`).join(" ")}`);
         setScript(lines.join("\n"));
-        toast({ title: "Script generated!" });
+        toast({ title: performanceMode === "trend_action_only" ? "Trend action brief generated!" : "Script & direction generated!" });
       } else if (data?.rawContent) {
         setScript(data.rawContent);
         toast({ title: "Script generated!" });
@@ -1168,7 +1166,11 @@ function UGCStudio() {
             musicPrompt: scriptData?.musicPrompt,
             isUGC,
             setting: avatarSetting,
-            scriptText: scriptData?.lipSyncScript || script,
+            performanceMode,
+            wanxMotionPrompt: customMotionPrompt.trim() || scriptData?.masterMotionPrompt || scriptData?.scenes?.[0]?.wanxMotionPrompt || "",
+            fashionDirection: trendDirection.trim() || scriptData?.scenes?.[0]?.fashionDirection || "",
+            sceneMotion: trendDirection.trim() || customMotionPrompt.trim() || "",
+            scriptText: performanceMode === "trend_action_only" ? "" : (scriptData?.lipSyncScript || script),
           };
 
           if (uploadedFile && uploadedFile.type.startsWith("image/")) {
@@ -1836,9 +1838,110 @@ function UGCStudio() {
                   </Select>
                 </div>
 
+                {/* ── Performance Mode & Model Action / Trend Director ── */}
+                <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-primary font-heading uppercase tracking-wider flex items-center gap-1.5">
+                      <Clapperboard className="w-3.5 h-3.5" /> Model Action &amp; Trend Director
+                    </label>
+                    <Badge variant="outline" className="text-[9px] border-primary/30 text-primary">
+                      TikTok / Reels Ready
+                    </Badge>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: "speaking_and_action", label: "Speak + Act" },
+                      { id: "trend_action_only", label: "Trend / Silent" },
+                      { id: "voiceover_showcase", label: "Voiceover" },
+                    ].map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setPerformanceMode(mode.id as any)}
+                        className={`px-2 py-1.5 rounded-lg text-[10px] font-semibold border transition-all ${
+                          performanceMode === mode.id
+                            ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                            : "bg-background text-muted-foreground border-border hover:border-primary/40"
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      {
+                        label: "Transition Snap",
+                        action: "Trend transition: hand covers lens briefly, snap reveal into full outfit with a confident smile and slight side step.",
+                        motion: "hand transition snap reveal confident pose",
+                      },
+                      {
+                        label: "360° Fit Check",
+                        action: "Slow 360-degree fit-check spin showing front silhouette, back detail, and smooth fabric drape, ending face-on.",
+                        motion: "smooth 360 fit-check turn showcasing garment",
+                      },
+                      {
+                        label: "Beat-Sync Groove",
+                        action: "Upbeat TikTok beat-sync shoulder groove and subtle rhythmic step-touch matching Afrobeats/Amapiano rhythm while keeping outfit fully visible.",
+                        motion: "rhythmic upbeat beat-sync fashion groove pose",
+                      },
+                      {
+                        label: "Mirror GRWM",
+                        action: "Casual mirror fit-check pose, smoothing collar/waist lightly, playful head tilt and confident step back.",
+                        motion: "casual mirror fit-check smooth garment pose",
+                      },
+                      {
+                        label: "Slow-Mo Runway",
+                        action: "Slow-motion editorial catwalk walk toward camera, over-shoulder glance, sharp pause highlighting the outfit.",
+                        motion: "slow-mo catwalk stride over-shoulder glance",
+                      },
+                      {
+                        label: "Fabric Zoom",
+                        action: "Step closer to camera gently holding fabric edge/hem to highlight texture, drape, and tailoring details.",
+                        motion: "gentle close-up showcase of garment texture",
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setTrendDirection(preset.action);
+                          setCustomMotionPrompt(preset.motion);
+                        }}
+                        className="px-2 py-1 rounded-full text-[10px] font-medium border border-primary/25 bg-background text-foreground hover:bg-primary/10 hover:border-primary/50 transition-colors"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <Textarea
+                    placeholder="Tell the model what to do (e.g. a new TikTok trend, transition snap, beat-sync groove, walk, pose, camera move)..."
+                    value={trendDirection}
+                    onChange={(e) => setTrendDirection(e.target.value)}
+                    className="min-h-[72px] font-body text-xs bg-background"
+                  />
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
+                      Motion Prompt Sent to Video Engine (editable)
+                    </label>
+                    <Input
+                      placeholder="e.g. rhythmic upbeat transition snap showing full outfit"
+                      value={customMotionPrompt}
+                      onChange={(e) => setCustomMotionPrompt(e.target.value)}
+                      className="h-8 text-[11px] font-mono bg-background"
+                    />
+                  </div>
+                </div>
+
                 <Button onClick={generateScript} disabled={generatingScript || !selectedProd} className="w-full gap-2 font-semibold">
                   {generatingScript ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                  Generate Viral Marketing Script
+                  {performanceMode === "trend_action_only"
+                    ? "Generate Trend Choreography Brief"
+                    : "Generate Viral Marketing Script & Action"}
                 </Button>
 
                 <Textarea
@@ -1920,7 +2023,7 @@ function UGCStudio() {
                   )}
                 </div>
 
-                {script && (
+                {(script || trendDirection.trim() || customMotionPrompt.trim()) && (
                   <Button onClick={() => setStep(4)} className="w-full gap-2 font-semibold">
                     Continue to Render <ChevronRight className="w-4 h-4" />
                   </Button>

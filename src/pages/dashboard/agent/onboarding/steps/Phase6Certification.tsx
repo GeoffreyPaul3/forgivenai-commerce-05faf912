@@ -1,9 +1,10 @@
 import { useEffect } from "react";
 import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { Award, CheckCircle, ChevronRight, Share2, Sparkles, Download } from "lucide-react";
+import { Award, ChevronRight } from "lucide-react";
 import { OnboardingState } from "../hooks/useOnboardingState";
 import { useSalesReadinessScore } from "../hooks/useSalesReadinessScore";
+import { OfficialCertificateCard } from "@/components/dashboard/agent/OfficialCertificate";
 import confetti from "canvas-confetti";
 
 interface Phase6CertificationProps {
@@ -67,37 +68,18 @@ export default function Phase6Certification({ state, onFinish }: Phase6Certifica
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-6">
-        {/* Certificate Card */}
-        <div className="p-8 rounded-[2rem] bg-card border border-border shadow-sm flex flex-col items-center text-center space-y-6 relative overflow-hidden">
-          {/* Decorative background element */}
-          <div className="absolute top-0 right-0 w-64 h-64 bg-primary/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2" />
-          
-          <div className="relative z-10 w-full space-y-2">
-            <p className="text-[10px] font-black uppercase tracking-widest text-primary">Official Certificate</p>
-            <h3 className="text-2xl font-heading font-black">Tier 1 Sales Agent</h3>
-            <p className="text-sm text-muted-foreground">Issued {new Date().toLocaleDateString()}</p>
-          </div>
-
-          <div className="relative z-10 w-full bg-muted/20 rounded-2xl p-6 border border-border/50">
-            <div className="flex justify-between items-center mb-4">
-              <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Starting Rate</span>
-              <span className="font-heading font-black text-xl text-primary">8% Commission</span>
-            </div>
-            <div className="flex justify-between items-center">
-              <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Current Level</span>
-              <span className="font-heading font-black text-xl text-foreground">L1</span>
-            </div>
-          </div>
-
-          <div className="flex gap-4 w-full relative z-10">
-            <Button variant="outline" className="flex-1 rounded-xl">
-              <Download className="w-4 h-4 mr-2" /> Download
-            </Button>
-            <Button variant="outline" className="flex-1 rounded-xl text-primary border-primary/20 hover:bg-primary/5">
-              <Share2 className="w-4 h-4 mr-2" /> Share
-            </Button>
-          </div>
-        </div>
+        {/* Branded Official Certificate Card (PDF Download + Social Sharing) */}
+        <OfficialCertificateCard
+          data={{
+            recipientName: state.profileData.fullName?.trim() || "Certified Sales Partner",
+            tierLabel: "Tier 1 Sales Agent",
+            levelLabel: state.level || "L1",
+            commissionRate: "8% Commission",
+            issuedAt: state.certifiedAt || new Date(),
+            readinessScore: readiness.totalScore,
+            referralUrl: typeof window !== "undefined" ? `${window.location.origin}/shop` : "https://www.forgivenshoppingcentre.com",
+          }}
+        />
 
         {/* Readiness Score Breakdown */}
         <div className="p-8 rounded-[2rem] bg-card border border-border shadow-sm space-y-6">

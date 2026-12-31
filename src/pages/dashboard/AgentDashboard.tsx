@@ -113,32 +113,36 @@ const AgentDashboard = () => {
         .select("*")
         .limit(4);
       
-      // 2. Live products
+      // 2. Live products (best-effort; skips silently on local CORS/network issues)
       try {
-        const res = await fetch("https://www.forgivenshoppingcentre.com/api/products/all");
-        const live = await res.json();
-        if (live.success && Array.isArray(live.data)) {
-          const mappedLive = live.data.slice(0, 4).map((p: any) => ({
-            id: `live_${p.id}`,
-            name: p.name,
-            category: p.category?.name || p.productType || "General",
-            price: p.salePrice || p.price,
-            currency: "MWK",
-            images: p.images || [],
-            description: p.description,
-            sizes: p.sizes || 
-                   (p.variants && p.variants.length > 0 ? [...new Set(p.variants.map((v: any) => v.size || v.value || v.name).filter(Boolean))] : []) ||
-                   (p.options?.find((o: any) => o.name?.toLowerCase().includes("size"))?.values || []),
-            colors: p.colors || 
-                    (p.variants && p.variants.length > 0 ? [...new Set(p.variants.map((v: any) => v.color || v.colour || v.name).filter(Boolean))] : []) ||
-                    (p.options?.find((o: any) => o.name?.toLowerCase().includes("color") || o.name?.toLowerCase().includes("colour"))?.values || []),
-            isLive: true,
-            created_at: p.createdAt
-          }));
-          return [...(local || []), ...mappedLive].slice(0, 8);
+        const res = await fetch("https://www.forgivenshoppingcentre.com/api/products/all", {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (res.ok) {
+          const live = await res.json();
+          if (live.success && Array.isArray(live.data)) {
+            const mappedLive = live.data.slice(0, 4).map((p: any) => ({
+              id: `live_${p.id}`,
+              name: p.name,
+              category: p.category?.name || p.productType || "General",
+              price: Number(p.salePrice ?? p.price) || 0,
+              currency: "MWK",
+              images: Array.isArray(p.images) ? p.images : [],
+              description: p.description,
+              sizes: p.sizes || 
+                     (p.variants && p.variants.length > 0 ? [...new Set(p.variants.map((v: any) => v.size || v.value || v.name).filter(Boolean))] : []) ||
+                     (p.options?.find((o: any) => o.name?.toLowerCase().includes("size"))?.values || []),
+              colors: p.colors || 
+                      (p.variants && p.variants.length > 0 ? [...new Set(p.variants.map((v: any) => v.color || v.colour || v.name).filter(Boolean))] : []) ||
+                      (p.options?.find((o: any) => o.name?.toLowerCase().includes("color") || o.name?.toLowerCase().includes("colour"))?.values || []),
+              isLive: true,
+              created_at: p.createdAt
+            }));
+            return [...(local || []), ...mappedLive].slice(0, 8);
+          }
         }
-      } catch (e) {
-        console.warn("Could not fetch live products for dashboard:", e);
+      } catch {
+        // Fallback silently to local Supabase catalog when external API is unreachable (e.g. localhost CORS)
       }
       return local || [];
     },
@@ -470,7 +474,7 @@ const AgentDashboard = () => {
                           whatsapp
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-bold text-sm">MWK {order.total.toLocaleString()}</TableCell>
+                      <TableCell className="font-bold text-sm">MWK {Number(order.total ?? 0).toLocaleString()}</TableCell>
                       <TableCell className="pr-6">
                       <Badge variant="outline" className={`font-black text-[10px] uppercase ${
                         order.status === 'delivered' ? 'bg-green-500/10 text-green-500' : 
@@ -511,15 +515,15 @@ const AgentDashboard = () => {
                     <div className="flex-1 min-w-0">
                       <p className="font-semibold text-sm truncate">{product.name}</p>
                       <div className="flex items-center gap-2 mt-1">
-                        <p className="text-xs font-bold text-[#A21D7F] shrink-0">MWK {product.price.toLocaleString()}</p>
+                        <p className="text-xs font-bold text-[#A21D7F] shrink-0">MWK {Number(product.price ?? 0).toLocaleString()}</p>
                         <div className="flex gap-1 overflow-hidden">
-                          {product.sizes?.slice(0, 3).map((s: string) => (
+                          {Array.isArray(product.sizes) && product.sizes.slice(0, 3).map((s: string) => (
                             <span key={s} className="text-[8px] px-1.5 py-0.5 rounded-md bg-muted text-muted-foreground font-bold uppercase">{s}</span>
                           ))}
-                          {(product.sizes?.length || 0) > 3 && <span className="text-[8px] text-muted-foreground font-bold">+{product.sizes.length - 3}</span>}
+                          {Array.isArray(product.sizes) && product.sizes.length > 3 && <span className="text-[8px] text-muted-foreground font-bold">+{product.sizes.length - 3}</span>}
                         </div>
                       </div>
-                      {product.colors && product.colors.length > 0 && (
+                      {Array.isArray(product.colors) && product.colors.length > 0 && (
                         <div className="flex items-center gap-1.5 mt-1.5">
                           <div className="flex gap-1">
                             {product.colors.slice(0, 4).map((c: string) => (
