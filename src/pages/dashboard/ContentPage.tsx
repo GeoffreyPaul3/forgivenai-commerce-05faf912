@@ -39,6 +39,7 @@ import type { Tables } from "@/integrations/supabase/types";
 import { motion, AnimatePresence } from "framer-motion";
 import { VariationSelector } from "@/components/VariationSelector";
 import { UGCVideoGallery, UGC_GALLERY_QUERY_KEY } from "@/components/ugc/UGCVideoGallery";
+import { extractProductColors } from "@/lib/qaHelpers";
 // Removed legacy videoAssembler import as per True Motion Engine upgrade
 
 type Content = Tables<"content">;
@@ -863,17 +864,7 @@ function buildProductVariationFallbacks(prod: any): any[] {
     }
   }
 
-  const rawColors: string[] = [];
-  const colorInputs = Array.isArray(prod.colors) ? prod.colors : typeof prod.colors === "string" ? [prod.colors] : [];
-  for (const c of colorInputs) {
-    if (typeof c !== "string") continue;
-    for (const part of c.split(/[,/|&]+/)) {
-      const trimmed = part.trim();
-      if (trimmed && !rawColors.some((x) => x.toLowerCase() === trimmed.toLowerCase())) {
-        rawColors.push(trimmed);
-      }
-    }
-  }
+  const rawColors = extractProductColors(prod);
 
   if (urls.length > 1) {
     return urls.map((url, idx) => ({
@@ -939,6 +930,7 @@ function UGCStudio() {
   const [videoProgress, setVideoProgress] = useState(0);
   const [videoFidelityScore, setVideoFidelityScore] = useState<number | null>(null);
   const [multipleVideoUrls, setMultipleVideoUrls] = useState<string[]>([]);
+  const [multipleVideos, setMultipleVideos] = useState<Array<{ url: string; colorLabel: string }>>([]);
   const [scriptPlatform, setScriptPlatform] = useState<"tiktok" | "instagram_reels" | "youtube_shorts">("tiktok");
   const [scriptMusicStyle, setScriptMusicStyle] = useState("afrobeats");
   const [scriptContentGoal, setScriptContentGoal] = useState("new_arrival");
@@ -1112,6 +1104,7 @@ function UGCStudio() {
     setGeneratingVideo(true);
     setVideoProgress(5);
     setMultipleVideoUrls([]);
+    setMultipleVideos([]);
     setVideoUrl("");
     
     try {
@@ -1121,24 +1114,32 @@ function UGCStudio() {
       if (varsToGen.length === 0) {
         throw new Error("Selected product has no valid image URL.");
       }
-      const completedItems: Array<{ url: string; colorLabel?: string }> = [];
+      const completedItems: Array<{ url: string; colorLabel: string }> = [];
       const failedErrors: string[] = [];
 
+      // Preserve the clean base portrait when rendering multiple colours so colour #2+
+      // do not bleed from colour #1's already-dressed VTON master frame.
+      const cleanBaseInfluencerAvatar = uploadedPreview || selectedSavedInfluencer?.avatar_url || currentAvatar;
+
       for (const [idx, variant] of varsToGen.entries()) {
-        const colorLabel = variant.details?.primaryColor || (varsToGen.length > 1 ? `Colour ${idx + 1}` : "");
+        const colorLabel = variant.details?.primaryColor || (varsToGen.length > 1 ? `Colour ${idx + 1}` : "Primary");
         if (varsToGen.length > 1) {
           toast({ title: `Rendering Video ${idx + 1}/${varsToGen.length}${colorLabel ? ` (${colorLabel})` : ""}...` });
         }
 
         try {
           const variantKey = getVariantKey(selectedProd.id, variant);
+          const isRecolor = Boolean(variant.details?.isRecolorVariant || variant.details?.targetColorOverride);
           const canSkipVTON = Boolean(
+            varsToGen.length === 1 &&
             avatarUrl &&
             !uploadedFile &&
-            !variant.details?.isRecolorVariant &&
+            !isRecolor &&
             avatarProductMatchKey &&
             avatarProductMatchKey === variantKey
           );
+          const frameAvatarForVariant =
+            canSkipVTON ? currentAvatar : (cleanBaseInfluencerAvatar || currentAvatar);
 
           const body: any = {
             action: "generate-ugc-video",
@@ -1152,7 +1153,7 @@ function UGCStudio() {
               is_composite: selectedProd.is_composite ?? false,
               variant_images: Array.isArray(selectedProd.variant_images) ? selectedProd.variant_images.filter(Boolean) : [],
             },
-            influencerImageUrl: currentAvatar,
+            influencerImageUrl: frameAvatarForVariant,
             avatarGender,
             avatarEthnicity,
             hairstyle: normalizeStyleOption(avatarHairstyle),
@@ -1254,6 +1255,7 @@ function UGCStudio() {
       setStep(4);
       setVideoUrl(resultUrls[0]);
       setMultipleVideoUrls(resultUrls);
+      setMultipleVideos(completedItems);
 
       // Graceful persistence to database content table
       try {
@@ -1714,6 +1716,21 @@ function UGCStudio() {
                     </div>
                   </div>
                 )}
+                {selectedVariations.length > 1 && (
+                  <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 space-y-2">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-primary">
+                      {selectedVariations.length} Colour Variants Queued (Rendered One Colour at a Time)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedVariations.map((v: any, idx: number) => (
+                        <Badge key={idx} variant="secondary" className="text-[10px] font-semibold">
+                          {v.details?.primaryColor || v.details?.name || `Colour ${idx + 1}`}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {currentAvatar && (
                   <div className="flex flex-col gap-2">
                     <Button onClick={() => setStep(3)} className="w-full gap-2">
@@ -1721,7 +1738,7 @@ function UGCStudio() {
                     </Button>
                     <Button onClick={generateDirectVideo} disabled={generatingVideo} variant="outline" className="w-full gap-2 border-primary/20">
                       {generatingVideo ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4 text-primary" />}
-                      Quick Generate Real Video
+                      Quick Generate Real Video{selectedVariations.length > 1 ? ` (${selectedVariations.length} Colours)` : ""}
                     </Button>
                   </div>
                 )}
@@ -2025,14 +2042,18 @@ function UGCStudio() {
                   <h4 className="font-heading text-lg font-semibold">📺 Video Preview</h4>
                   
                   {multipleVideoUrls.length > 1 && (
-                    <div className="flex gap-2 mb-2 overflow-x-auto pb-2">
-                      {multipleVideoUrls.map((url, idx) => (
-                        <button 
+                    <div className="flex flex-wrap gap-2 mb-2 pb-2">
+                      {(multipleVideos.length === multipleVideoUrls.length
+                        ? multipleVideos
+                        : multipleVideoUrls.map((url, idx) => ({ url, colorLabel: `Colour ${idx + 1}` }))
+                      ).map((item, idx) => (
+                        <button
                           key={idx}
-                          onClick={() => setVideoUrl(url)}
-                          className={`px-3 py-1 text-xs rounded-full border transition-colors ${videoUrl === url ? "bg-primary text-primary-foreground border-primary" : "bg-muted text-muted-foreground border-border hover:border-primary/50"}`}
+                          type="button"
+                          onClick={() => setVideoUrl(item.url)}
+                          className={`px-3 py-1 text-xs rounded-full border transition-colors ${videoUrl === item.url ? "bg-primary text-primary-foreground border-primary font-semibold" : "bg-muted text-muted-foreground border-border hover:border-primary/50"}`}
                         >
-                          Video {idx + 1}
+                          {item.colorLabel || `Colour ${idx + 1}`}
                         </button>
                       ))}
                     </div>
@@ -2081,7 +2102,7 @@ function UGCStudio() {
                     }} className="flex-1 gap-2 h-12" size="lg">
                       <Download className="w-4 h-4" /> Download Video MP4
                     </Button>
-                    <Button variant="outline" onClick={() => { setVideoUrl(""); setAudioTrackUrl(""); setMultipleVideoUrls([]); }} className="h-12 gap-2">
+                    <Button variant="outline" onClick={() => { setVideoUrl(""); setAudioTrackUrl(""); setMultipleVideoUrls([]); setMultipleVideos([]); }} className="h-12 gap-2">
                       <RefreshCw className="w-4 h-4" /> Regenerate
                     </Button>
                   </div>

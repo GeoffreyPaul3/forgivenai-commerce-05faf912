@@ -12,7 +12,9 @@ interface Phase1WelcomeProps {
 export default function Phase1Welcome({ onNext }: Phase1WelcomeProps) {
   const [estSales, setEstSales] = useState<string>("200000");
 
-  const expectedCommission = (parseInt(estSales.replace(/\D/g, "") || "0", 10) * 0.1).toLocaleString("en-US");
+  const parsedSales = parseInt(estSales.replace(/\D/g, "") || "0", 10);
+  const tierRate = parsedSales >= 1_000_000 ? 0.15 : parsedSales >= 500_000 ? 0.12 : parsedSales >= 200_000 ? 0.10 : 0.08;
+  const expectedCommission = Math.round(parsedSales * tierRate).toLocaleString("en-US");
 
   return (
     <motion.div

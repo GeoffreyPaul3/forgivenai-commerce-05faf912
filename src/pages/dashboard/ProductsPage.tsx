@@ -843,7 +843,7 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
         vendor_id: isInHouse ? null : form.vendor_id,
         rights_type: resolvedRights,
         vendor_cost: parsedCost,
-        landed_cost: isInHouse ? parsedCost : ((product as any)?.landed_cost ?? null),
+        landed_cost: isInHouse ? parsedCost : null,
         inventory_mode: resolvedMode,
         stock_quantity: resolvedQty,
         stock_status: form.stock_status,
@@ -1054,11 +1054,36 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                     value={form.vendor_id}
                     onValueChange={v => {
                       const selectingInHouse = v === "none";
+                      const nextRights = selectingInHouse ? "fsc_owned" : (form.rights_type === "fsc_owned" ? "shared" : form.rights_type);
+                      const parsed = parseFloat(form.vendor_cost.toString().replace(/,/g, ""));
+                      const pol: any = activePolicy || DEFAULT_POLICY_V3;
+                      const nextPrice = form.vendor_cost && !isNaN(parsed) && parsed > 0
+                        ? computeRecommendedPrice({
+                            vendorCost: parsed,
+                            operationsCost,
+                            sellingPrice: 0,
+                            gatewayRate: pol.gateway_rate ?? 3,
+                            cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                            marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                            markupRate: pol.fsc_markup_rate ?? 15,
+                            commissionRate: pol.commission_rate ?? 8,
+                            platformRate: 0,
+                            reserveRate: 0,
+                            taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+                            vatRegistered: pol.vat_registered ?? false,
+                            packagingCost: pol.packaging_cost ?? 1000,
+                            deliveryCost: pol.delivery_cost ?? 0,
+                            targetMarginPct: pol.target_margin ?? 15,
+                            roundingIncrement: pol.rounding_increment ?? 1,
+                            rightsType: nextRights as any,
+                          }).roundedPrice.toString()
+                        : form.price;
                       setForm(f => ({
                         ...f,
                         vendor_id: v,
                         inventory_mode: selectingInHouse ? "fixed" : (f.vendor_id === "none" ? "flexible" : f.inventory_mode),
-                        rights_type: selectingInHouse ? "fsc_owned" : (f.rights_type === "fsc_owned" ? "shared" : f.rights_type),
+                        rights_type: nextRights,
+                        price: nextPrice,
                       }));
                     }}
                   >
@@ -1075,7 +1100,32 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                   {form.vendor_id !== "none" && (
                     <Select
                       value={form.rights_type === "fsc_owned" ? "shared" : form.rights_type}
-                      onValueChange={v => setForm(f => ({ ...f, rights_type: v }))}
+                      onValueChange={v => {
+                        const parsed = parseFloat(form.vendor_cost.toString().replace(/,/g, ""));
+                        const pol: any = activePolicy || DEFAULT_POLICY_V3;
+                        const nextPrice = form.vendor_cost && !isNaN(parsed) && parsed > 0
+                          ? computeRecommendedPrice({
+                              vendorCost: parsed,
+                              operationsCost,
+                              sellingPrice: 0,
+                              gatewayRate: pol.gateway_rate ?? 3,
+                              cacRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                              marketingRate: pol.cac_rate ?? pol.marketing_rate ?? 15,
+                              markupRate: pol.fsc_markup_rate ?? 15,
+                              commissionRate: pol.commission_rate ?? 8,
+                              platformRate: 0,
+                              reserveRate: 0,
+                              taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+                              vatRegistered: pol.vat_registered ?? false,
+                              packagingCost: pol.packaging_cost ?? 1000,
+                              deliveryCost: pol.delivery_cost ?? 0,
+                              targetMarginPct: pol.target_margin ?? 15,
+                              roundingIncrement: pol.rounding_increment ?? 1,
+                              rightsType: v as any,
+                            }).roundedPrice.toString()
+                          : form.price;
+                        setForm(f => ({ ...f, rights_type: v, price: nextPrice }));
+                      }}
                     >
                       <SelectTrigger className="font-body h-9 rounded-xl bg-background/80 border-border/50 text-xs">
                         <SelectValue placeholder="Agreement Type" />
@@ -1119,6 +1169,7 @@ function ProductDialog({ product, open, onClose, onSave, categories, isNew, oper
                               platformRate: 0,
                               reserveRate: 0,
                               taxRate: pol.vat_pricing_rate ?? pol.tax_rate ?? 17.5,
+                              vatRegistered: pol.vat_registered ?? false,
                               packagingCost: pol.packaging_cost ?? 1000,
                               deliveryCost: pol.delivery_cost ?? 0,
                               targetMarginPct: pol.target_margin ?? 15,

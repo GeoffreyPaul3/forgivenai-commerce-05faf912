@@ -11,7 +11,7 @@ interface Phase4AssessmentProps {
   onBack: () => void;
 }
 
-const QUESTIONS = [
+export const ASSESSMENT_QUESTIONS = [
   {
     id: "q1",
     text: "A customer wants to buy a pair of sneakers but complains the price is too high. What is the best response?",
@@ -21,7 +21,8 @@ const QUESTIONS = [
       "Highlight the premium quality and durability, and offer a small 5% discount if they buy today.",
       "Ask them how much they want to pay and accept it."
     ],
-    correctIdx: 2
+    correctIdx: 2,
+    explanation: "Lead with quality and value first, and only offer small approved incentives (like 5%) rather than steep margin-destroying discounts."
   },
   {
     id: "q2",
@@ -32,7 +33,8 @@ const QUESTIONS = [
       "25.0%",
       "5,000%"
     ],
-    correctIdx: 0
+    correctIdx: 0,
+    explanation: "Gross margin = (Selling Price − Cost) ÷ Selling Price = 5,000 ÷ 15,000 = 33.3% (50% is markup on cost)."
   },
   {
     id: "q3",
@@ -43,9 +45,83 @@ const QUESTIONS = [
       "Their bank account details.",
       "Nothing, just send the package."
     ],
-    correctIdx: 0
+    correctIdx: 0,
+    explanation: "Always confirm the exact city, area/landmark, and reachable phone number before dispatching via Impala Courier."
+  },
+  {
+    id: "q4",
+    text: "How must customers pay for orders closed by an FSC Sales Agent?",
+    options: [
+      "Send cash or Airtel Money to the agent's personal phone.",
+      "Through official FSC payment channels / secure checkout link only.",
+      "Pay the agent in person after trying on the clothes.",
+      "Send money to any random WhatsApp contact."
+    ],
+    correctIdx: 1,
+    explanation: "Agents must NEVER receive customer money personally. All payments go through official FSC channels."
+  },
+  {
+    id: "q5",
+    text: "Which 4 cities in Malawi does Impala Courier deliver to for FSC?",
+    options: [
+      "Lilongwe, Blantyre, Zomba, and Mzuzu.",
+      "Lilongwe, Salima, Mangochi, and Dedza.",
+      "Every district and village in Malawi.",
+      "Blantyre and Lilongwe only."
+    ],
+    correctIdx: 0,
+    explanation: "FSC delivers exclusively to Lilongwe, Blantyre, Zomba, and Mzuzu via Impala Courier, with the delivery fee paid to the courier agent."
+  },
+  {
+    id: "q6",
+    text: "If you achieve MWK 1,000,000 or more in qualifying monthly sales, which commission tier rate applies retrospectively for that month?",
+    options: [
+      "8% (Tier 1)",
+      "10% (Tier 2)",
+      "12% (Tier 3)",
+      "15% (Tier 4)"
+    ],
+    correctIdx: 3,
+    explanation: "V3.0 tiers are: <200k = 8%, 200k–499,999 = 10%, 500k–999,999 = 12%, and 1,000,000+ = 15%."
+  },
+  {
+    id: "q7",
+    text: "When are cleared agent commissions automatically scheduled for payout under V3.0 policy?",
+    options: [
+      "Every Friday in cash.",
+      "On the 8th of each month, after month-end reconciliation and 7-day delivery clearance.",
+      "Before the customer receives their order.",
+      "Whenever an agent sends a DM."
+    ],
+    correctIdx: 1,
+    explanation: "Commissions become payable 7 calendar days after delivery/collection with no disputes and are scheduled on the 8th of each month."
+  },
+  {
+    id: "q8",
+    text: "Before confirming an order for a dress or pair of shoes, what product details should you double-check?",
+    options: [
+      "Only the photo background.",
+      "Stock availability, colour, size standard (e.g. UK/EU/China), and fit type.",
+      "Guess the size and tell the customer later.",
+      "Ignore the manufacturer's size standard."
+    ],
+    correctIdx: 1,
+    explanation: "Checking stock, colour, size standard, and fit type ensures accurate sizing and prevents costly returns."
   }
 ];
+
+const QUESTIONS = ASSESSMENT_QUESTIONS;
+
+export const PASS_THRESHOLD_PCT = 70;
+
+export function scoreAssessment(finalAnswers: Record<string, number>) {
+  let correct = 0;
+  QUESTIONS.forEach((q) => {
+    if (finalAnswers[q.id] === q.correctIdx) correct++;
+  });
+  const score = Math.round((correct / QUESTIONS.length) * 100);
+  return { correct, total: QUESTIONS.length, score, passed: score >= PASS_THRESHOLD_PCT };
+}
 
 export default function Phase4Assessment({ state, update, onNext, onBack }: Phase4AssessmentProps) {
   const [currentQ, setCurrentQ] = useState(0);
@@ -74,31 +150,29 @@ export default function Phase4Assessment({ state, update, onNext, onBack }: Phas
   };
 
   const finishAssessment = () => {
+    if (isSubmitting || selectedAns === null) return;
     setIsSubmitting(true);
-    
-    // Calculate score
-    let correct = 0;
+
     const finalAnswers = { ...answers, [QUESTIONS[currentQ].id]: selectedAns };
-    
-    QUESTIONS.forEach(q => {
-      if (finalAnswers[q.id] === q.correctIdx) correct++;
-    });
-    
-    const score = Math.round((correct / QUESTIONS.length) * 100);
-    
+    setAnswers(finalAnswers);
+    const { score } = scoreAssessment(finalAnswers);
+
     setTimeout(() => {
       update({
         assessmentScore: score,
-        assessmentAttempts: state.assessmentAttempts + 1
+        assessmentAttempts: (state.assessmentAttempts || 0) + 1
       });
       setIsSubmitting(false);
       setShowResult(true);
-    }, 1500); // Fake delay for tension
+    }, 600);
   };
 
   if (showResult || state.assessmentScore !== null) {
     const score = state.assessmentScore || 0;
-    const passed = score >= 70;
+    const passed = score >= PASS_THRESHOLD_PCT;
+    const missedQuestions = Object.keys(answers).length === QUESTIONS.length
+      ? QUESTIONS.filter((q) => answers[q.id] !== q.correctIdx)
+      : [];
     
     return (
       <motion.div
@@ -118,9 +192,24 @@ export default function Phase4Assessment({ state, update, onNext, onBack }: Phas
           </h2>
           <p className="text-lg text-muted-foreground font-body">
             You scored <span className={`font-black ${passed ? "text-emerald-500" : "text-red-500"}`}>{score}%</span>.
-            {passed ? " Excellent work. You are ready for certification." : " You need 70% to pass. Please review the training modules and try again."}
+            {passed ? " Excellent work. You are ready for certification." : " You need 70% to pass (at least 6 of 8). Please review the feedback below and try again."}
           </p>
         </div>
+
+        {missedQuestions.length > 0 && (
+          <div className="text-left space-y-3 bg-muted/20 border border-border rounded-2xl p-5">
+            <p className="text-xs font-black uppercase tracking-widest text-muted-foreground">
+              Review Missed Questions ({missedQuestions.length})
+            </p>
+            {missedQuestions.map((mq) => (
+              <div key={mq.id} className="p-3 rounded-xl bg-background border border-border/60 space-y-1 text-xs">
+                <p className="font-semibold text-foreground">{mq.text}</p>
+                <p className="text-emerald-600 font-medium">Correct: {mq.options[mq.correctIdx]}</p>
+                <p className="text-muted-foreground">{mq.explanation}</p>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="pt-8">
           {passed ? (

@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
@@ -483,8 +484,8 @@ const SettingsPage = () => {
     );
   }
 
-  const urlParams = new URLSearchParams(window.location.search);
-  const defaultTab = urlParams.get("tab") || "general";
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") || "general";
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
@@ -493,7 +494,15 @@ const SettingsPage = () => {
         <p className="text-muted-foreground text-sm font-body">Manage your store configuration, staff positions, and RBAC policies.</p>
       </div>
 
-      <Tabs defaultValue={defaultTab} className="w-full">
+      <Tabs
+        value={activeTab}
+        onValueChange={(val) => {
+          const next = new URLSearchParams(searchParams);
+          next.set("tab", val);
+          setSearchParams(next, { replace: true });
+        }}
+        className="w-full"
+      >
         <TabsList className="w-full mb-8 flex flex-wrap">
               <TabsTrigger value="general" className="flex-1 gap-2">
                 <Settings className="w-4 h-4" /> General

@@ -51,7 +51,7 @@ const sections = [
     color: "text-emerald-500 bg-emerald-500/10",
     badge: "Earnings",
     title: "Commission System",
-    description: "How you earn 10% on every successful sale.",
+    description: "Tier-based commission (8%–15%) on acquisition cost, updated monthly.",
     content: (
       <div className="space-y-4 font-body text-sm text-foreground/90">
         <div className="space-y-3">
@@ -73,15 +73,14 @@ const sections = [
               </div>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground">Example at Tier 1: Item sells for <strong>MWK 40,000</strong> → you earn <strong>MWK 3,200 (8%)</strong>. Tiers reset monthly.</p>
+          <p className="text-xs text-muted-foreground">Example at Tier 1 (8%): Product acquisition cost is <strong>MWK 10,000</strong> → you earn <strong>MWK 800</strong> (retrospectively upgraded up to <strong>15%</strong> if you reach Tier 4 this month). Tiers reset monthly.</p>
         </div>
         <div className="space-y-2">
           {[
-            { label: "When recorded?", value: "After the order is delivered or picked up by the customer." },
-            { label: "Payout day?", value: "Every Friday — based on sales completed in the previous week." },
-            { label: "From Jan 2026?", value: "Commissions paid every two weeks (twice a month)." },
-            { label: "How to track?", value: "Request your weekly commission summary from Admin at any time." },
-            { label: "Payment method?", value: "Bank transfers ONLY. No cash, no Airtel Money, no Mpamba." },
+            { label: "When recorded?", value: "Provisionally upon verified payment, then payable after delivery/collection plus 7 calendar days clearance with no unresolved return or dispute." },
+            { label: "Payout day?", value: "Automatically scheduled on the 8th day of each month after month-end reconciliation." },
+            { label: "How to track?", value: "Check provisional earnings and payable balances live inside the Agent Earnings portal." },
+            { label: "Payment method?", value: "Bank transfers / verified disbursement channels under approved FSC settlement controls." },
           ].map(r => (
             <div key={r.label} className="flex gap-3 p-3 rounded-xl bg-muted/40 border border-border">
               <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5"/>

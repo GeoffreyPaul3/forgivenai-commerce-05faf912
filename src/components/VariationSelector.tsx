@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Loader2, Sparkles, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react";
+import { extractProductColors } from "@/lib/qaHelpers";
 
 function extractProductImageUrls(product: any): string[] {
   if (!product) return [];
@@ -52,7 +53,7 @@ function normalizeDeclaredColors(productColors: unknown): string[] {
 }
 
 function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
-  const declaredColors = normalizeDeclaredColors(product?.colors);
+  const declaredColors = extractProductColors(product);
   const category = product?.category || "Product";
   if (allImageUrls.length > 1) {
     return allImageUrls.map((url, idx) => {
@@ -120,7 +121,7 @@ export function VariationSelector({
   const lastForceScanRef = useRef(false);
 
   const allImageUrls = extractProductImageUrls(product);
-  const declaredColors = normalizeDeclaredColors(product?.colors);
+  const declaredColors = extractProductColors(product);
   const productSignature = `${product?.id || ""}__${allImageUrls.join("|")}__${declaredColors.join(",")}`;
 
   useEffect(() => {

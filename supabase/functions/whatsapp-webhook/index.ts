@@ -614,7 +614,12 @@ const NAME_STOP_WORDS = new Set([
   "lilongwe", "blantyre", "zomba", "mzuzu", "kanjedza", "area", "malawi", "size",
   "colour", "color", "black", "white", "blue", "red", "brown", "green", "pink",
   "boot", "boots", "shoe", "shoes", "dress", "flat", "flats", "slides", "bag",
-  "resend", "link", "start", "over", "proceed", "please",
+  "resend", "link", "start", "over", "proceed", "please", "from", "just", "not",
+  "still", "already", "trying", "checking", "buying", "sending", "calling", "writing",
+  "messaging", "texting", "located", "based", "available", "coming", "going", "hoping",
+  "wondering", "waiting", "happy", "sorry", "glad", "only", "also", "very", "new", "busy",
+  "in", "at", "on", "about", "with", "for", "the", "my", "your", "this", "that", "near",
+  "interested", "shopping", "searching", "want", "need", "have", "get", "know", "ask",
 ]);
 
 function normalizeExtractedName(raw: string): string | null {
@@ -633,6 +638,22 @@ function normalizeExtractedName(raw: string): string | null {
   return isPlaceholderCustomerName(formatted) ? null : formatted;
 }
 
+function sanitizeWhatsAppProfileName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+    .replace(/\|.*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 50) return null;
+  const lower = cleaned.toLowerCase();
+  if (lower.includes("forgiven shopping") || lower === "whatsapp" || lower === "user") return null;
+  if (isPlaceholderCustomerName(cleaned)) return null;
+  if (/^\+?\d[\d\s\-()]{4,}$/.test(cleaned)) return null;
+  if (!/[a-zA-Z]/.test(cleaned)) return null;
+  return cleaned;
+}
+
 function extractExplicitCustomerName(
   message: string,
   recentMessages?: Array<{ role?: string; content?: string }>
@@ -644,7 +665,8 @@ function extractExplicitCustomerName(
   const introPatterns = [
     /(?:^|\n|[.!?,]\s*)(?:my name is|my name's|name is|this is|call me)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})/i,
     /(?:^|\n)\s*(?:full\s*name|customer\s*name|name)\s*[:=-]\s*([^\n,;+0-9]{2,50})/i,
-    /^\s*(?:i am|i'm)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})\s*[.!]?\s*$/i,
+    /^\s*(?:(?:hi|hello|hey|greetings)[,!.\s]+)?(?:i am|i'm)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})\s*[.!]?\s*$/i,
+    /^\s*([A-Za-z][A-Za-z'-]+)\s+here[.!]?\s*$/i,
   ];
   for (const rx of introPatterns) {
     const m = text.match(rx);
@@ -865,6 +887,7 @@ serve(async (req) => {
       const from = formData.get("From") || "";
       const to = formData.get("To") || "";
       const body = formData.get("Body") || "";
+      const twilioProfileName = sanitizeWhatsAppProfileName(formData.get("ProfileName"));
       const customerPhone = from.replace("whatsapp:", "");
 
       // ── Incoming Media Detection (customer screenshots from social media) ──
@@ -971,12 +994,13 @@ serve(async (req) => {
       // Ensure CRM customer row exists right from first WhatsApp interaction (not only after purchase)
       if (!customer) {
         const nowIso = new Date().toISOString();
+        const initialName = (!isPlaceholderCustomerName(convo.customer_name) ? convo.customer_name : null) || twilioProfileName;
         const { data: createdCustomer } = await supabase
           .from("customers")
           .upsert(
             {
               phone: customerPhone,
-              name: !isPlaceholderCustomerName(convo.customer_name) ? convo.customer_name : null,
+              name: initialName,
               customer_status: "new",
               ...(agentId ? {
                 first_agent_id: agentId,
@@ -993,6 +1017,19 @@ serve(async (req) => {
           .select("*")
           .maybeSingle();
         if (createdCustomer) customer = createdCustomer;
+        if (initialName && !convo.customer_name) {
+          await supabase.from("conversations").update({ customer_name: initialName }).eq("id", convo.id);
+          convo.customer_name = initialName;
+        }
+      } else if ((!customer.name || isPlaceholderCustomerName(customer.name)) && twilioProfileName) {
+        // Fallback to Twilio WhatsApp ProfileName so CRM captures returning & new shoppers immediately
+        await Promise.all([
+          supabase.from("customers").update({ name: twilioProfileName }).eq("id", customer.id),
+          supabase.from("conversations").update({ customer_name: twilioProfileName }).eq("id", convo.id),
+        ]);
+        customer.name = twilioProfileName;
+        convo.customer_name = twilioProfileName;
+        console.log(`[CRM] ✅ Captured customer name from WhatsApp ProfileName: "${twilioProfileName}" (${customerPhone})`);
       }
 
       // Store customer message (avoid empty content for image-only WhatsApp messages)
@@ -1449,8 +1486,9 @@ STYLE RULES:
 CUSTOMER CONTEXT (Current Date: ${currentDateIso}):
 ${orderHistorySummary}
 Verified CRM Name: ${verifiedCustomerName ? verifiedCustomerName : "NOT YET CAPTURED — YOU MUST ASK FOR THEIR NAME!"}
+${verifiedCustomerName ? `PERSONALIZATION RULE: Greet and address this customer naturally by their first name (${verifiedCustomerName.split(" ")[0]}) so every message feels warm and personal.` : ""}
 ${customerStatus === 'returning' || customerStatus === 'high_value' 
-  ? `Welcome them back as a valued customer.${verifiedCustomerName ? ` Address them naturally as ${verifiedCustomerName.split(" ")[0]}.` : ""}` 
+  ? `Welcome them back as a valued customer.` 
   : `This is a new customer. Be inviting and showcase the best of Forgiven.`}
 
 CRM NAME CAPTURE POLICY (MANDATORY FOR BUSINESS CRM):
@@ -1639,8 +1677,12 @@ ${productList}`;
             pendingOrderData.customer_name = cleanPendingName;
             await supabase.from("customers").update({ name: cleanPendingName, ...(cleanPendingEmail ? { email: cleanPendingEmail } : {}), ...(pendingOrderData.delivery_city ? { location: pendingOrderData.delivery_city } : {}) }).eq("phone", customerPhone);
             await supabase.from("conversations").update({ customer_name: cleanPendingName, pending_order: pendingOrderData }).eq("id", convo.id);
+            if (customer) customer.name = cleanPendingName;
+            convo.customer_name = cleanPendingName;
           } else {
-            pendingOrderData.customer_name = "";
+            const fallbackExisting = (!isPlaceholderCustomerName(customer?.name) ? String(customer.name).trim() : "")
+              || (!isPlaceholderCustomerName(convo?.customer_name) ? String(convo.customer_name).trim() : "");
+            pendingOrderData.customer_name = fallbackExisting;
             await supabase.from("conversations").update({ pending_order: pendingOrderData }).eq("id", convo.id);
           }
           console.log("✅ Saved pending order to conversation:", JSON.stringify(pendingOrderData));

@@ -92,10 +92,10 @@ serve(async (req) => {
     );
 
     const hashData = new TextEncoder().encode(
-      `v2_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
+      `v3_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
     );
     const hashBuffer = await crypto.subtle.digest("SHA-256", hashData);
-    const cacheKey = "decompose_v2_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const cacheKey = "decompose_v3_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
 
     console.log(`[decompose-image] Starting for ${allImageUrls.length} image(s), declaredColors=${JSON.stringify(declaredColors)}. Cache key: ${cacheKey}`);
 

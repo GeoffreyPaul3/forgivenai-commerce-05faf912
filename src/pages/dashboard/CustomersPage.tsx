@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -9,7 +10,7 @@ import {
 import {
   Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious,
 } from "@/components/ui/pagination";
-import { Search, Users, ExternalLink, TrendingUp, ShoppingBag, DollarSign, ShieldCheck, MapPin, Phone, Mail, Calendar, Clock } from "lucide-react";
+import { Search, Users, ExternalLink, TrendingUp, ShoppingBag, DollarSign, ShieldCheck, MapPin, Phone, Mail, Calendar, Clock, Plus, Loader2 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Dialog,
@@ -19,14 +20,26 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { useToast } from "@/hooks/use-toast";
+import { validateCustomerRegistration } from "@/lib/qaHelpers";
 
 const PAGE_SIZE = 10;
 
 const CustomersPage = () => {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selectedCustomer, setSelectedCustomer] = useState<any>(null);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [newCustomer, setNewCustomer] = useState({
+    first_name: "",
+    last_name: "",
+    phone: "",
+    email: "",
+    location: "",
+  });
 
   const { data: profile } = useQuery({
     queryKey: ["user-profile"],
@@ -96,13 +109,67 @@ const CustomersPage = () => {
     { label: "Total Revenue", value: `MWK ${(customers || []).reduce((s, c) => s + (c.total_spent || 0), 0).toLocaleString()}`, icon: DollarSign, color: "text-primary" },
   ];
 
+  const createCustomerMutation = useMutation({
+    mutationFn: async () => {
+      const check = validateCustomerRegistration(newCustomer);
+      if (!check.valid || !check.payload) {
+        throw new Error(check.error || "Please check required fields.");
+      }
+
+      const insertRow: Record<string, any> = {
+        name: check.payload.name,
+        phone: check.payload.phone,
+        email: check.payload.email,
+        location: check.payload.location,
+        customer_status: "new",
+      };
+      if (profile?.role === "agent" && agentId) {
+        insertRow.first_agent_id = agentId;
+      }
+
+      const { data, error } = await supabase
+        .from("customers")
+        .insert(insertRow as any)
+        .select("*")
+        .single();
+      if (error) {
+        if (error.code === "23505" || String(error.message).toLowerCase().includes("duplicate")) {
+          throw new Error("A customer with this phone number already exists in the directory.");
+        }
+        throw error;
+      }
+      return data;
+    },
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      setIsAddOpen(false);
+      setNewCustomer({ first_name: "", last_name: "", phone: "", email: "", location: "" });
+      toast({
+        title: "Customer registered",
+        description: `${created?.name || "Customer"} has been saved to the directory.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not register customer",
+        description: err.message || "Please verify customer details.",
+        variant: "destructive",
+      });
+    },
+  });
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="font-heading text-2xl font-bold text-foreground">Customer Directory</h2>
           <p className="text-muted-foreground text-sm font-body">Manage platform-owned customer relationships</p>
         </div>
+        {profile?.role !== "vendor" && (
+          <Button onClick={() => setIsAddOpen(true)} className="gap-2 bg-primary hover:bg-primary/90">
+            <Plus className="w-4 h-4" /> Register Customer
+          </Button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -335,6 +402,77 @@ const CustomersPage = () => {
               </ScrollArea>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Register Customer Modal */}
+      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <DialogContent className="max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-heading text-xl font-bold">Register Customer</DialogTitle>
+          </DialogHeader>
+          <form
+            className="space-y-4 pt-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              createCustomerMutation.mutate();
+            }}
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">First Name *</label>
+                <Input
+                  required
+                  placeholder="e.g. Mary"
+                  value={newCustomer.first_name}
+                  onChange={(e) => setNewCustomer((c) => ({ ...c, first_name: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Last Name</label>
+                <Input
+                  placeholder="e.g. Banda"
+                  value={newCustomer.last_name}
+                  onChange={(e) => setNewCustomer((c) => ({ ...c, last_name: e.target.value }))}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground">Phone Number *</label>
+              <Input
+                required
+                placeholder="+265 99X XXX XXX"
+                value={newCustomer.phone}
+                onChange={(e) => setNewCustomer((c) => ({ ...c, phone: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground">Email (optional)</label>
+              <Input
+                type="email"
+                placeholder="mary@example.com"
+                value={newCustomer.email}
+                onChange={(e) => setNewCustomer((c) => ({ ...c, email: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground">City / Location (optional)</label>
+              <Input
+                placeholder="e.g. Lilongwe, Area 47"
+                value={newCustomer.location}
+                onChange={(e) => setNewCustomer((c) => ({ ...c, location: e.target.value }))}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setIsAddOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={createCustomerMutation.isPending} className="gap-2">
+                {createCustomerMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                Save Customer
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

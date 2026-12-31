@@ -240,11 +240,18 @@ serve(async (req) => {
         };
       } else if (body.table === "customers" || (record.phone && record.customer_status)) {
         eventType = "commerce.customer.created";
+        const fullNameStr = String(record.name || record.full_name || "").trim();
+        const nameParts = fullNameStr ? fullNameStr.split(/\s+/).filter(Boolean) : [];
+        const derivedFirst = String(record.first_name || nameParts[0] || "Customer").trim();
+        const derivedLast = String(record.last_name || nameParts.slice(1).join(" ") || "").trim();
         payload = {
           entity_type: "customer",
           entity_id: record.id,
           customer_id: record.id,
           ...record,
+          first_name: derivedFirst,
+          last_name: derivedLast,
+          full_name: fullNameStr || `${derivedFirst}${derivedLast ? ` ${derivedLast}` : ""}`.trim(),
         };
       } else if (
         body.table === "products" ||

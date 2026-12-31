@@ -236,6 +236,11 @@ function UGCVideoCard({
           >
             {productName}
           </p>
+          {getMetaField(row, "variant_color") && (
+            <Badge variant="secondary" className="mt-1 text-[9px] font-semibold px-1.5 py-0">
+              {getMetaField(row, "variant_color")}
+            </Badge>
+          )}
           {(gender || ethnicity) && (
             <p className="text-[10px] text-muted-foreground mt-0.5 truncate capitalize">
               {[gender, ethnicity].filter(Boolean).join(" · ")} influencer
@@ -327,6 +332,7 @@ function WatchDialog({
         <DialogHeader className="p-4 pb-0">
           <DialogTitle className="font-heading text-base text-white truncate">
             {productName}
+            {getMetaField(row, "variant_color") ? ` (${getMetaField(row, "variant_color")})` : ""}
           </DialogTitle>
           <p className="text-xs text-white/50 mt-0.5">
             Generated {formatDate(row.created_at)}

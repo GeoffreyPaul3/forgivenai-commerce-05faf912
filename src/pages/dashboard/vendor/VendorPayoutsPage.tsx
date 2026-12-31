@@ -109,12 +109,17 @@ export default function VendorPayoutsPage() {
 
   const stats = useMemo(() => {
     const orders = processedOrders;
-    const totalRevenue = orders.reduce((s: number, o: any) => s + (o.vendor_amount || 0), 0);
+    const eligibleOrders = orders.filter(
+      (o: any) =>
+        ["paid", "confirmed", "processing", "shipped", "delivered"].includes(o.status) &&
+        o.vendor_confirmation_status !== "rejected"
+    );
+    const totalRevenue = eligibleOrders.reduce((s: number, o: any) => s + (o.vendor_amount || 0), 0);
     const totalPaid = (payouts || []).filter((p: any) => p.status === "paid").reduce((s: number, p: any) => s + (p.amount || 0), 0);
     const totalPending = (payouts || []).filter((p: any) => p.status === "pending").reduce((s: number, p: any) => s + (p.amount || 0), 0);
     
     const vendorShare = totalRevenue;
-    const balance = vendorShare - totalPaid;
+    const balance = Math.max(0, vendorShare - totalPaid - totalPending);
     return { totalRevenue, vendorShare, totalPaid, totalPending, balance };
   }, [processedOrders, payouts]);
 

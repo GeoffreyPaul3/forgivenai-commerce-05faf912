@@ -20,15 +20,30 @@ export function AgentNotifications() {
     },
   });
 
-  const { data: notifications = [], refetch } = useQuery({
-    queryKey: ["agent-notifications", session?.user?.id],
+  const { data: agentRecord } = useQuery({
+    queryKey: ["agent-notifications-profile", session?.user?.id],
     enabled: !!session?.user?.id,
     queryFn: async () => {
-      // Fetch recent orders attributed to this agent
+      const { data } = await supabase
+        .from("agents")
+        .select("id")
+        .eq("user_id", session!.user.id)
+        .maybeSingle();
+      return data;
+    },
+  });
+
+  const agentId = agentRecord?.id || null;
+
+  const { data: notifications = [], refetch } = useQuery({
+    queryKey: ["agent-notifications", agentId],
+    enabled: !!agentId,
+    queryFn: async () => {
+      // Fetch recent orders attributed to this agent (orders.agent_id references agents.id)
       const { data: orders } = await supabase
         .from("orders")
         .select("id, status, total, agent_commission_total, created_at, updated_at, customer_name")
-        .eq("agent_id", session!.user.id)
+        .eq("agent_id", agentId!)
         .order("created_at", { ascending: false })
         .limit(20);
         
@@ -70,18 +85,18 @@ export function AgentNotifications() {
   });
 
   useEffect(() => {
-    if (!session?.user?.id) return;
+    if (!agentId) return;
     
-    // Subscribe to realtime changes on orders table for this agent
+    // Subscribe to realtime changes on orders table for this agent's agents.id
     const channel = supabase
-      .channel('agent_orders_changes')
+      .channel(`agent_orders_changes_${agentId}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'orders',
-          filter: `agent_id=eq.${session.user.id}`
+          filter: `agent_id=eq.${agentId}`
         },
         () => {
           // Refetch and bump badge counter
@@ -94,7 +109,7 @@ export function AgentNotifications() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [session?.user?.id, refetch]);
+  }, [agentId, refetch]);
   
   // When opened, clear unread badge
   useEffect(() => {

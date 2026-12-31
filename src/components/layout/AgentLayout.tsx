@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, CreditCard, User, LogOut,
   ChevronDown, Users, TrendingUp, PackageSearch, ShoppingBag, GraduationCap,
-  Bell
+  Bell, Contact
 } from "lucide-react";
 import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent,
@@ -29,6 +29,7 @@ const agentMenuItems = [
   { title: "Products",         url: "/dashboard/agent/products",      icon: ShoppingBag },
   { title: "Promotion Kit",    url: "/dashboard/agent/content",       icon: TrendingUp },
   { title: "My Referrals",     url: "/dashboard/agent/referrals",     icon: Users },
+  { title: "Customers",        url: "/dashboard/customers",           icon: Contact },
   { title: "Earnings",         url: "/dashboard/agent/earnings",      icon: TrendingUp },
   { title: "Orders Tracking",  url: "/dashboard/agent/orders",        icon: PackageSearch },
   { title: "Training Hub",     url: "/dashboard/agent/training",      icon: GraduationCap },

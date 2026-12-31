@@ -143,7 +143,9 @@ export default function VendorDashboard() {
 
   const stats = useMemo(() => {
     const orders = processedOrders;
-    const revenue = orders.reduce((s: number, o: any) => s + (o.vendor_amount || 0), 0);
+    const revenue = orders
+      .filter((o: any) => o.status !== "cancelled" && o.vendor_confirmation_status !== "rejected")
+      .reduce((s: number, o: any) => s + (o.vendor_amount || 0), 0);
     const pending = orders.filter((o: any) => o.vendor_confirmation_status === "pending" || !o.vendor_confirmation_status).length;
     const delivered = orders.filter((o: any) => o.status === "delivered").length;
     return { revenue, orderCount: orders.length, pending, delivered };

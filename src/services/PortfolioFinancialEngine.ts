@@ -322,7 +322,19 @@ export class PortfolioFinancialEngine {
       let orderContribution = 0;
       let orderCacGen = 0;
       let orderCacUsed = 0;
+      let orderItemCostTotal = 0;
+      let orderOwnedCostShare = 0;
       const itemCount = items.reduce((s, it) => s + Number(it.quantity || 1), 0) || 1;
+      const itemEntries: Array<{
+        productId: string;
+        vendorId: string;
+        isOwned: boolean;
+        quantity: number;
+        itemRevenue: number;
+        totalAcquisitionCost: number;
+        fscMarkup: number;
+        commission: number;
+      }> = [];
 
       items.forEach((item: OrderItem) => {
         const productId = item.product_id || item.name || 'Unknown';
@@ -332,13 +344,15 @@ export class PortfolioFinancialEngine {
 
         this.aggregatedItemsSold += quantity;
 
-        const rightsType = item.rights_type || prod?.rights_type || 'shared';
+        const rightsType = item.rights_type || prod?.rights_type || ((!item.vendor_id && !prod?.vendor_id && prod) ? 'fsc_owned' : 'shared');
         const isOwned = rightsType === 'fsc_owned';
         let baseCost = Number(item.vendor_cost || 0);
         if (!baseCost && prod) {
           baseCost = isOwned ? Number(prod.landed_cost || prod.vendor_cost || 0) : Number(prod.vendor_cost || 0);
         }
         const totalAcquisitionCost = baseCost * quantity;
+        orderItemCostTotal += totalAcquisitionCost;
+        if (isOwned) orderOwnedCostShare += totalAcquisitionCost;
 
         const taxClass = item.tax_classification || prod?.tax_classification || 'standard';
         const V = taxClass === 'zero_rated' || taxClass === 'exempt' ? 0 : vatPricingPct / 100;
@@ -415,11 +429,13 @@ export class PortfolioFinancialEngine {
         const pm = this.productMetrics[productId];
         pm.revenue += itemRevenue;
         pm.unitsSold += quantity;
-        pm.vendorCost += totalAcquisitionCost;
-        pm.markupGenerated += fscMarkup;
+        if (!orderHasSnapshot) {
+          pm.vendorCost += totalAcquisitionCost;
+          pm.markupGenerated += fscMarkup;
+        }
 
         // Vendor Analytics (exclude owned inventory from marketplace vendor payable scoring)
-        const vendorId = item.vendor_id || prod?.vendor_id || 'In-House';
+        const vendorId = isOwned ? 'In-House' : (item.vendor_id || prod?.vendor_id || 'In-House');
         if (!this.vendorMetrics[vendorId]) {
           this.vendorMetrics[vendorId] = {
             id: vendorId,
@@ -437,12 +453,26 @@ export class PortfolioFinancialEngine {
         }
         const vm = this.vendorMetrics[vendorId];
         vm.revenue += itemRevenue;
-        vm.vendorCost += totalAcquisitionCost;
-        vm.markupGenerated += fscMarkup;
-        vm.commissionPaid += commission;
+        if (!orderHasSnapshot) {
+          vm.vendorCost += totalAcquisitionCost;
+          vm.markupGenerated += fscMarkup;
+          vm.commissionPaid += commission;
+        }
+
+        itemEntries.push({
+          productId,
+          vendorId,
+          isOwned,
+          quantity,
+          itemRevenue,
+          totalAcquisitionCost,
+          fscMarkup,
+          commission,
+        });
       });
 
       // If order already carries authoritative V3.0 snapshot totals, prefer them at portfolio level
+      // AND reconcile owned vs marketplace acquisition cost + per-product/per-vendor shares.
       if (orderHasSnapshot) {
         const acq = Number(order.total_vendor_cost || 0);
         const cac = Number(order.cac_total || 0);
@@ -456,7 +486,15 @@ export class PortfolioFinancialEngine {
         const addOrd = Number(order.additional_ordinary_revenue || 0);
         const contrib = Number(order.net_fsc_contribution || 0);
 
+        const ownedRatio = orderItemCostTotal > 0
+          ? orderOwnedCostShare / orderItemCostTotal
+          : (itemEntries.length > 0 && itemEntries.every((e) => e.isOwned) ? 1 : 0);
+        const ownedAcq = acq * ownedRatio;
+        const marketplaceAcq = acq - ownedAcq;
+
         this.costs.vendorCost += acq;
+        this.costs.ownedAcquisitionCost += ownedAcq;
+        this.costs.marketplaceVendorCost += marketplaceAcq;
         this.costs.cacPool += cac;
         this.costs.agentCommissionPaid += comm;
         this.costs.loyaltyConcessions += loy;
@@ -471,6 +509,20 @@ export class PortfolioFinancialEngine {
         orderContribution = contrib;
         orderCacGen = cac;
         orderCacUsed = comm + loy;
+
+        itemEntries.forEach((entry) => {
+          const share = orderItemCostTotal > 0
+            ? entry.totalAcquisitionCost / orderItemCostTotal
+            : entry.quantity / itemCount;
+          const itemSnapCost = acq * share;
+          const itemSnapContrib = contrib * share;
+          const itemSnapComm = comm * share;
+          this.productMetrics[entry.productId].vendorCost += itemSnapCost;
+          this.productMetrics[entry.productId].markupGenerated += itemSnapContrib;
+          this.vendorMetrics[entry.vendorId].vendorCost += itemSnapCost;
+          this.vendorMetrics[entry.vendorId].markupGenerated += itemSnapContrib;
+          this.vendorMetrics[entry.vendorId].commissionPaid += itemSnapComm;
+        });
       }
 
       this.costs.actualPackagingCost += Number(order.actual_packaging_cost || 0);
