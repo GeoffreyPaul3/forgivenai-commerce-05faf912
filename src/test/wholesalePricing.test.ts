@@ -235,4 +235,50 @@ describe("FSC Wholesale Developer Brief v4.1 — Pricing & VAT Formulas", () => 
     expect(report[1].remainingContribution).toBe(95_000);
     expect(report[1].supplierPayable).toBeCloseTo(595_744.68, 2);
   });
+
+  it("splits mixed multi-item wholesale orders line-by-line between brand_new and second_hand_bale and deducts settled credit notes", () => {
+    const report = buildWholesaleMeasurementReport(
+      [
+        {
+          id: "mix-1",
+          wholesale_product_type: "mixed",
+          total: 986_500,
+          wholesale_actual_handling_cost: 10_000,
+          status: "delivered",
+          items: [
+            {
+              product_type: "brand_new",
+              quantity: 10,
+              price: 16_900,
+              net_acquisition_cost: 12_500,
+              output_vat_amount: 2_517.02,
+              realized_markup: 1_882.98,
+            },
+            {
+              product_type: "second_hand_bale",
+              quantity: 1,
+              price: 817_500,
+              net_acquisition_cost: 595_744.68,
+              output_vat_amount: 121_755.32,
+              realized_markup: 100_000,
+            },
+          ],
+        },
+      ],
+      [
+        {
+          order_id: "mix-1",
+          status: "settled",
+          remedy_type: "credit_note",
+          credit_note_amount: 50_000,
+        },
+      ]
+    );
+
+    expect(report[0].totalUnits).toBe(10);
+    expect(report[1].totalUnits).toBe(1);
+    expect(report[0].acquisitionCost).toBe(125_000);
+    expect(report[1].acquisitionCost).toBeCloseTo(595_744.68, 2);
+    expect(report[0].creditNoteAdjustments + report[1].creditNoteAdjustments).toBeCloseTo(50_000, 1);
+  });
 });

@@ -43,6 +43,12 @@ const DEFAULT_POLICY = {
   monthly_ordinary_obligations: 0,
   monthly_contribution_target: 0,
   selling_days_per_month: 22,
+  wholesale_brand_new_markup_pct: 15,
+  wholesale_bale_default_markup: 100000,
+  wholesale_bale_markup_min: 50000,
+  wholesale_bale_markup_max: 150000,
+  wholesale_rounding_increment: 100,
+  wholesale_quote_expiry_hours: 48,
 };
 
 function FinancialPoliciesPanel() {
@@ -77,6 +83,12 @@ function FinancialPoliciesPanel() {
           monthly_ordinary_obligations: d.monthly_ordinary_obligations ?? DEFAULT_POLICY.monthly_ordinary_obligations,
           monthly_contribution_target: d.monthly_contribution_target ?? DEFAULT_POLICY.monthly_contribution_target,
           selling_days_per_month: d.selling_days_per_month ?? DEFAULT_POLICY.selling_days_per_month,
+          wholesale_brand_new_markup_pct: d.wholesale_brand_new_markup_pct ?? DEFAULT_POLICY.wholesale_brand_new_markup_pct,
+          wholesale_bale_default_markup: d.wholesale_bale_default_markup ?? DEFAULT_POLICY.wholesale_bale_default_markup,
+          wholesale_bale_markup_min: d.wholesale_bale_markup_min ?? DEFAULT_POLICY.wholesale_bale_markup_min,
+          wholesale_bale_markup_max: d.wholesale_bale_markup_max ?? DEFAULT_POLICY.wholesale_bale_markup_max,
+          wholesale_rounding_increment: d.wholesale_rounding_increment ?? DEFAULT_POLICY.wholesale_rounding_increment,
+          wholesale_quote_expiry_hours: d.wholesale_quote_expiry_hours ?? DEFAULT_POLICY.wholesale_quote_expiry_hours,
         });
       }
       setFetching(false);
@@ -129,9 +141,15 @@ function FinancialPoliciesPanel() {
     { key: "vat_turnover_threshold",      label: "VAT Turnover Threshold",      unit: "MWK", description: "Annual taxable turnover alert threshold (MWK 50,000,000)" },
     { key: "packaging_cost",              label: "Packaging Fund (K)",          unit: "MWK", description: "Revolving packaging allocation per item (default MWK 1,000)" },
     { key: "delivery_cost",               label: "FSC Delivery Provision (D)",  unit: "MWK", description: "FSC-funded delivery provision per item (default MWK 0)" },
-    { key: "monthly_ordinary_obligations",label: "Monthly Ordinary Obligations",unit: "MWK", description: "Verified essential monthly operating & debt budget (6x reserve target)" },
-    { key: "monthly_contribution_target", label: "Monthly Contribution Target", unit: "MWK", description: "Optional override (0 = auto-derived as obligations ÷ 80%)" },
-    { key: "selling_days_per_month",      label: "Selling Days / Month",        unit: "days",description: "Working days used for daily contribution velocity targets" },
+    { key: "monthly_ordinary_obligations",   label: "Monthly Ordinary Obligations", unit: "MWK",  description: "Verified essential monthly operating & debt budget (6x reserve target)" },
+    { key: "monthly_contribution_target",    label: "Monthly Contribution Target",  unit: "MWK",  description: "Optional override (0 = auto-derived as obligations ÷ 80%)" },
+    { key: "selling_days_per_month",         label: "Selling Days / Month",         unit: "days", description: "Working days used for daily contribution velocity targets" },
+    { key: "wholesale_brand_new_markup_pct", label: "Wholesale Brand-New Markup",   unit: "%",    description: "Wholesale Brief v4.1 default FSC markup on brand-new stock (default 15%)" },
+    { key: "wholesale_bale_default_markup",  label: "Wholesale Bale Fixed Markup",  unit: "MWK",  description: "Default fixed markup per second-hand bale (e.g. MWK 100,000)" },
+    { key: "wholesale_bale_markup_min",      label: "Bale Markup Range Min",        unit: "MWK",  description: "Policy lower bound per bale before exception approval (MWK 50,000)" },
+    { key: "wholesale_bale_markup_max",      label: "Bale Markup Range Max",        unit: "MWK",  description: "Policy upper bound per bale before exception approval (MWK 150,000)" },
+    { key: "wholesale_rounding_increment",   label: "Wholesale Price Rounding",     unit: "MWK",  description: "Upward wholesale unit rounding increment (default MWK 100)" },
+    { key: "wholesale_quote_expiry_hours",   label: "Wholesale Quote Expiry",       unit: "hrs",  description: "Hours before unpaid stock reservation expires (default 48 hrs)" },
   ];
 
   return (
@@ -266,6 +284,9 @@ const SettingsPage = () => {
              const { count } = await supabase.from('products').select('*', { count: 'exact', head: true }).eq('vendor_id', data.id);
              setUserStats({ ...data, product_count: count || 0 });
            }
+        } else if (viewingUser.role === 'wholesaler') {
+           const { data } = await (supabase as any).from('wholesalers').select('business_name, reseller_type, total_orders, total_spent, assigned_officer_name').eq('user_id', viewingUser.id).maybeSingle();
+           if (data) setUserStats(data);
         }
         setLoadingStats(false);
       };
@@ -414,10 +435,8 @@ const SettingsPage = () => {
     }
   };
 
-  const handleChangeRole = async (userId: string, currentRole: string) => {
-    const newRole = currentRole === "vendor" ? "agent" : "vendor";
-    const { data: { user } } = await supabase.auth.getUser();
-    const { error } = await supabase.from("profiles").update({ role: newRole }).eq("id", userId);
+  const handleChangeRole = async (userId: string, newRole: "vendor" | "agent" | "wholesaler") => {
+    const { error } = await supabase.from("profiles").update({ role: newRole as any }).eq("id", userId);
     if (error) {
       toast({ title: "Role update failed", description: error.message, variant: "destructive" });
     } else {
@@ -862,13 +881,33 @@ const SettingsPage = () => {
                                     <Eye className="w-4 h-4 mr-2 text-primary" />
                                     View Profile
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem 
-                                    onClick={() => handleChangeRole(user.id, user.role)}
-                                    className="cursor-pointer font-body text-sm flex items-center py-2"
-                                  >
-                                    <UserCog className="w-4 h-4 mr-2 text-gold" />
-                                    Change to {user.role === "vendor" ? "Agent" : "Vendor"}
-                                  </DropdownMenuItem>
+                                  {user.role !== "vendor" && (
+                                    <DropdownMenuItem
+                                      onClick={() => handleChangeRole(user.id, "vendor")}
+                                      className="cursor-pointer font-body text-sm flex items-center py-2"
+                                    >
+                                      <UserCog className="w-4 h-4 mr-2 text-gold" />
+                                      Switch to Vendor
+                                    </DropdownMenuItem>
+                                  )}
+                                  {user.role !== "agent" && (
+                                    <DropdownMenuItem
+                                      onClick={() => handleChangeRole(user.id, "agent")}
+                                      className="cursor-pointer font-body text-sm flex items-center py-2"
+                                    >
+                                      <UserCog className="w-4 h-4 mr-2 text-primary" />
+                                      Switch to Agent
+                                    </DropdownMenuItem>
+                                  )}
+                                  {user.role !== "wholesaler" && (
+                                    <DropdownMenuItem
+                                      onClick={() => handleChangeRole(user.id, "wholesaler")}
+                                      className="cursor-pointer font-body text-sm flex items-center py-2"
+                                    >
+                                      <UserCog className="w-4 h-4 mr-2 text-amber-600" />
+                                      Switch to Wholesaler
+                                    </DropdownMenuItem>
+                                  )}
                                   <DropdownMenuSeparator className="bg-border" />
                                   <DropdownMenuItem 
                                     onClick={() => handleToggleSuspend(user.id, user.status)}
@@ -987,7 +1026,7 @@ const SettingsPage = () => {
               </div>
 
               {/* Stats Block */}
-              {(viewingUser.role === 'agent' || viewingUser.role === 'vendor') && (
+              {(viewingUser.role === 'agent' || viewingUser.role === 'vendor' || viewingUser.role === 'wholesaler') && (
                 <div className="space-y-3 pt-2">
                   <h5 className="text-sm font-semibold font-heading flex items-center gap-2 text-foreground">
                     <TrendingUp className="w-4 h-4 text-gold" /> Performance Stats
@@ -1019,6 +1058,18 @@ const SettingsPage = () => {
                            <div className="p-3 bg-muted/20 rounded-lg border border-border shadow-sm">
                              <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">Commissions</p>
                              <p className="text-xl font-heading text-emerald-500">MWK {userStats.total_commission?.toLocaleString() || 0}</p>
+                           </div>
+                        </>
+                      )}
+                      {viewingUser.role === 'wholesaler' && (
+                        <>
+                           <div className="p-3 bg-muted/20 rounded-lg border border-border shadow-sm">
+                             <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">Wholesale Orders</p>
+                             <p className="text-xl font-heading text-foreground">{userStats.total_orders || 0}</p>
+                           </div>
+                           <div className="p-3 bg-muted/20 rounded-lg border border-border shadow-sm">
+                             <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider mb-1">Confirmed Spend</p>
+                             <p className="text-xl font-heading text-amber-600">MWK {Number(userStats.total_spent || 0).toLocaleString()}</p>
                            </div>
                         </>
                       )}

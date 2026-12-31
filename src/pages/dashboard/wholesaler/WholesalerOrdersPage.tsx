@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import { Upload, Banknote, Package, AlertTriangle, CheckCircle2, Clock, FileCheck, Loader2 } from "lucide-react";
+import { Upload, Banknote, AlertTriangle, CheckCircle2, Clock, FileCheck, Loader2, FileText, Printer, ShieldCheck } from "lucide-react";
 import { useWholesalerProfile, useFscBankSettings } from "./WholesalerDashboard";
 
 export default function WholesalerOrdersPage({ defaultTab = "orders" }: { defaultTab?: "orders" | "claims" }) {
@@ -22,6 +22,7 @@ export default function WholesalerOrdersPage({ defaultTab = "orders" }: { defaul
   const [tab, setTab] = useState<string>(defaultTab);
   const [proofOrder, setProofOrder] = useState<any>(null);
   const [claimOrder, setClaimOrder] = useState<any>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<any>(null);
 
   const [bankRef, setBankRef] = useState("");
   const [bankName, setBankName] = useState("");
@@ -240,6 +241,24 @@ export default function WholesalerOrdersPage({ defaultTab = "orders" }: { defaul
                       </div>
                     )}
 
+                    {!o.supply_confirmed && o.status !== "cancelled" && (
+                      <div className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs text-blue-800 dark:text-blue-300 flex items-center gap-2">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>Awaiting Operations / Sales Desk confirmation of stock supply before payment transfer is requested.</span>
+                      </div>
+                    )}
+
+                    {Array.isArray(o.items) && o.items.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        {o.items.map((it: any, idx: number) => (
+                          <div key={idx} className="p-2 rounded-lg bg-muted/20 border border-border/40 flex justify-between">
+                            <span>{it.name} ({it.quantity} {it.selling_unit})</span>
+                            <span className="font-semibold">MWK {(Number(it.price || 0) * Number(it.quantity || 0)).toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {orderReceipts.length > 0 && (
                       <div className="p-3 rounded-xl bg-muted/40 border text-xs space-y-1">
                         <p className="font-bold flex items-center gap-1.5">
@@ -255,7 +274,10 @@ export default function WholesalerOrdersPage({ defaultTab = "orders" }: { defaul
                     )}
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {o.payment_status !== "paid" && o.status !== "cancelled" && (
+                      <Button size="sm" variant="outline" onClick={() => setInvoiceOrder(o)} className="gap-1.5">
+                        <FileText className="w-4 h-4" /> View Summary / Invoice
+                      </Button>
+                      {o.supply_confirmed && o.payment_status !== "paid" && o.status !== "cancelled" && !expired && (
                         <Button
                           size="sm"
                           onClick={() => {
@@ -428,6 +450,66 @@ export default function WholesalerOrdersPage({ defaultTab = "orders" }: { defaul
               {submitClaim.isPending ? "Submitting..." : "Submit Wholesale Claim"}
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Compliant Commercial Summary / Invoice Modal (VAT-01 Unregistered Safe) */}
+      <Dialog open={!!invoiceOrder} onOpenChange={(o) => !o && setInvoiceOrder(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-heading flex items-center justify-between">
+              <span>{invoiceOrder?.vat_registered_snapshot && Number(invoiceOrder?.output_vat_liability || 0) > 0 ? "Tax Invoice / Summary" : "Wholesale Commercial Summary"}</span>
+            </DialogTitle>
+            <DialogDescription>
+              Ref: <strong>{invoiceOrder?.order_reference}</strong> · Reseller: <strong>{invoiceOrder?.reseller_name || invoiceOrder?.customer_name}</strong>
+            </DialogDescription>
+          </DialogHeader>
+          {invoiceOrder && (
+            <div className="space-y-4 text-xs">
+              <div className="p-3 rounded-xl border bg-muted/20 space-y-1.5">
+                {(Array.isArray(invoiceOrder.items) ? invoiceOrder.items : []).map((it: any, i: number) => (
+                  <div key={i} className="flex justify-between">
+                    <span>{it.name} — {it.quantity} {it.selling_unit} × MWK {Number(it.price || 0).toLocaleString()}</span>
+                    <span className="font-bold">MWK {(Number(it.quantity || 0) * Number(it.price || 0)).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-3 rounded-xl border space-y-1">
+                {invoiceOrder.vat_registered_snapshot && Number(invoiceOrder.output_vat_liability || 0) > 0 ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Subtotal (Excl. VAT)</span>
+                      <span>MWK {Math.max(0, Number(invoiceOrder.total || 0) - Number(invoiceOrder.output_vat_liability || 0)).toLocaleString()}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Output VAT</span>
+                      <span>MWK {Number(invoiceOrder.output_vat_liability || 0).toLocaleString()}</span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 pb-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    Supplier VAT Unregistered / Non-VAT Invoice — no output VAT presented or charged.
+                  </p>
+                )}
+                <div className="flex justify-between text-sm font-black border-t pt-1.5">
+                  <span>Total Payable</span>
+                  <span>MWK {Number(invoiceOrder.total || 0).toLocaleString()}</span>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-1">
+                <p className="font-bold">Direct Bank Transfer Instructions</p>
+                <p>{bankInfo.fsc_bank_name} · Acct: <strong>{bankInfo.fsc_bank_account_name}</strong></p>
+                <p>Account #: <strong className="font-mono">{bankInfo.fsc_bank_account_number}</strong> · Branch: {bankInfo.fsc_bank_branch}</p>
+              </div>
+
+              <Button variant="outline" className="w-full gap-2" onClick={() => window.print()}>
+                <Printer className="w-4 h-4" /> Print Wholesale Summary
+              </Button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

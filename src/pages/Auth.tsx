@@ -49,6 +49,9 @@ export default function AuthPage() {
   );
   const [phone, setPhone] = useState("");
   const [businessName, setBusinessName] = useState("");
+  const [resellerAddress, setResellerAddress] = useState("");
+  const [resellerType, setResellerType] = useState("reseller");
+  const [tinNumber, setTinNumber] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const { toast } = useToast();
@@ -187,7 +190,12 @@ export default function AuthPage() {
               full_name: fullName,
               role,
               phone,
-              business_name: (role === 'vendor' || role === 'wholesaler') ? businessName : undefined
+              business_name: (role === 'vendor' || role === 'wholesaler') ? businessName : undefined,
+              address: role === 'wholesaler' ? resellerAddress || undefined : undefined,
+              category: role === 'wholesaler' ? resellerType : undefined,
+              payment_details: role === 'wholesaler' && tinNumber.trim()
+                ? JSON.stringify({ tin_number: tinNumber.trim(), reseller_type: resellerType })
+                : undefined,
             }
           },
         });
@@ -311,6 +319,33 @@ export default function AuthPage() {
                       <Input placeholder={appMode === 'wholesaler' ? "Limbe Wholesale Traders" : "My Awesome Shop"} value={businessName} onChange={(e) => setBusinessName(e.target.value)} className={inputClass} required />
                     </div>
                   </div>
+                )}
+                {appMode === 'wholesaler' && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className={labelClass}>Reseller Type</label>
+                        <select
+                          value={resellerType}
+                          onChange={(e) => setResellerType(e.target.value)}
+                          className="w-full h-12 rounded-xl border border-neutral-200 bg-white px-3 text-sm text-neutral-900 focus:outline-none focus:border-maroon"
+                        >
+                          <option value="reseller">Approved Reseller</option>
+                          <option value="sub_distributor">Sub-Distributor</option>
+                          <option value="bulk_buyer">Bulk Buyer</option>
+                          <option value="institutional">Institutional Buyer</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className={labelClass}>TIN Number (Optional)</label>
+                        <Input placeholder="e.g. 30123456" value={tinNumber} onChange={(e) => setTinNumber(e.target.value)} className="bg-white border-neutral-200 text-neutral-900 h-12 rounded-xl" />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label className={labelClass}>Business Location / Trading Address</label>
+                      <Input placeholder="e.g. Limbe Market / Kamuzu Procession Rd" value={resellerAddress} onChange={(e) => setResellerAddress(e.target.value)} className="bg-white border-neutral-200 text-neutral-900 h-12 rounded-xl" required />
+                    </div>
+                  </>
                 )}
               </motion.div>
             )}

@@ -64,6 +64,8 @@ const OrdersPage = () => {
   const [showAdd, setShowAdd] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [wsHandlingCost, setWsHandlingCost] = useState("");
+  const [wsMaterialNotes, setWsMaterialNotes] = useState("");
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>, orderId: string) => {
     const file = e.target.files?.[0];
@@ -465,9 +467,89 @@ const OrdersPage = () => {
                   </div>
                 </div>
 
-                {(selectedOrder as any).order_type === "wholesale" && !(selectedOrder as any).packing_released && (
-                  <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800">
-                    <strong>Wholesale Fulfilment Hold:</strong> This order requires confirmed Finance bank verification and Operations stock confirmation before packing release.
+                {(selectedOrder as any).order_type === "wholesale" && (
+                  <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <span className="font-bold text-amber-900 dark:text-amber-200">
+                        Wholesale Fulfilment &amp; Condition Check ({(selectedOrder as any).wholesale_product_type === "second_hand_bale" ? "Second-Hand Bale" : (selectedOrder as any).wholesale_product_type === "mixed" ? "Mixed Wholesale" : "Brand-New Stock"})
+                      </span>
+                      <Badge variant="outline">
+                        {(selectedOrder as any).packing_released ? "Packing Released ✓" : "Packing Held"}
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground">
+                      Supply Confirmed: <strong>{(selectedOrder as any).supply_confirmed ? "Yes" : "No"}</strong> · Payment Verified:{" "}
+                      <strong>{(selectedOrder as any).payment_status === "paid" ? "Yes" : (selectedOrder as any).payment_status || "Pending"}</strong> · Stock Confirmed:{" "}
+                      <strong>{(selectedOrder as any).stock_confirmed ? "Yes" : "No"}</strong>
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <Input
+                        type="number"
+                        min="0"
+                        placeholder={`Pkg/Handling MWK (cur: ${(selectedOrder as any).wholesale_actual_handling_cost || 0})`}
+                        value={wsHandlingCost}
+                        onChange={(e) => setWsHandlingCost(e.target.value)}
+                        className="h-9 bg-background text-xs"
+                      />
+                      <Input
+                        placeholder="Materials used (jumbo bags, tape, labels)"
+                        value={wsMaterialNotes}
+                        onChange={(e) => setWsMaterialNotes(e.target.value)}
+                        className="h-9 bg-background text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          const { data: { user } } = await supabase.auth.getUser();
+                          const updates: any = {
+                            condition_checked: true,
+                            condition_checked_at: new Date().toISOString(),
+                            condition_checked_by: user?.email || "Fulfilment Team",
+                            packing_material_notes: wsMaterialNotes || (selectedOrder as any).packing_material_notes || null,
+                          };
+                          if (wsHandlingCost !== "") {
+                            const hCost = Math.max(0, Number(wsHandlingCost) || 0);
+                            updates.wholesale_actual_handling_cost = hCost;
+                            updates.net_fsc_contribution = Math.max(0, Number((selectedOrder as any).fsc_markup_total || 0) - hCost);
+                          }
+                          const { error } = await (supabase as any).from("orders").update(updates).eq("id", selectedOrder.id);
+                          if (error) {
+                            toast({ variant: "destructive", title: "Save failed", description: error.message });
+                          } else {
+                            queryClient.invalidateQueries({ queryKey: ["orders"] });
+                            setSelectedOrder({ ...selectedOrder, ...updates } as any);
+                            toast({ title: "Condition check & packing materials recorded" });
+                          }
+                        }}
+                      >
+                        {(selectedOrder as any).condition_checked ? "✓ Condition Checked" : "Verify Qty & Condition"}
+                      </Button>
+                      {!(selectedOrder as any).packing_released && (selectedOrder as any).payment_status === "paid" && (
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            const { data, error } = await (supabase as any).rpc("confirm_wholesale_stock_and_release", {
+                              p_order_id: selectedOrder.id,
+                              p_confirm_stock: true,
+                              p_release_packing: true,
+                              p_actual_handling_cost: wsHandlingCost !== "" ? Number(wsHandlingCost) : (selectedOrder as any).wholesale_actual_handling_cost || 0,
+                            });
+                            if (error) {
+                              toast({ variant: "destructive", title: "Packing release blocked", description: error.message });
+                            } else {
+                              queryClient.invalidateQueries({ queryKey: ["orders"] });
+                              setSelectedOrder(data);
+                              toast({ title: "Stock deducted & released to packing!" });
+                            }
+                          }}
+                        >
+                          Release to Packing
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -482,8 +564,15 @@ const OrdersPage = () => {
                            </div>
                            <div>
                              <p className="text-sm font-bold">{item.name}</p>
-                             <div className="flex items-center gap-2 mt-0.5">
-                               <p className="text-[10px] text-muted-foreground font-body">Qty: {item.quantity} × {selectedOrder.currency} {Number(item.price).toLocaleString()}</p>
+                             <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                               <p className="text-[10px] text-muted-foreground font-body">
+                                 Qty: {item.quantity}{item.selling_unit ? ` ${item.selling_unit}` : ""} × {selectedOrder.currency} {Number(item.price).toLocaleString()}
+                               </p>
+                               {item.product_type && (
+                                 <Badge variant="outline" className="h-4 px-1.5 text-[8px] font-black uppercase bg-amber-500/10 border-amber-500/30">
+                                   {item.product_type === "second_hand_bale" ? "Second-Hand Bale" : "Brand-New"}
+                                 </Badge>
+                               )}
                                {item.size && (
                                  <Badge variant="outline" className="h-4 px-1.5 text-[8px] font-black uppercase bg-muted/50 border-border/50">
                                    Size: {item.size}
@@ -506,17 +595,24 @@ const OrdersPage = () => {
                 <div className="space-y-4">
                   <label className="text-[10px] font-black text-muted-foreground uppercase tracking-widest px-2">Lifecycle Status</label>
                   <div className="flex flex-wrap gap-2">
-                    {statusSteps.map(s => (
+                    {statusSteps.map(s => {
+                      const isWholesaleBlocked =
+                        (selectedOrder as any).order_type === "wholesale" &&
+                        ["processing", "shipped", "delivered"].includes(s) &&
+                        ((selectedOrder as any).payment_status !== "paid" || !(selectedOrder as any).stock_confirmed);
+                      return (
                       <Button 
                         key={s} 
                         size="sm" 
+                        disabled={isWholesaleBlocked}
                         variant={selectedOrder.status === s ? "default" : "outline"} 
                         onClick={() => { updateStatus.mutate({ id: selectedOrder.id, status: s }); setSelectedOrder({ ...selectedOrder, status: s } as Order); }} 
                         className={`text-[10px] font-black uppercase tracking-tighter px-4 py-4 rounded-xl ${selectedOrder.status === s ? 'bg-primary' : 'border-border/50'}`}
                       >
                         {s}
                       </Button>
-                    ))}
+                      );
+                    })}
                     <Button 
                       variant={selectedOrder.status === 'cancelled' ? 'destructive' : 'outline'}
                       size="sm" 

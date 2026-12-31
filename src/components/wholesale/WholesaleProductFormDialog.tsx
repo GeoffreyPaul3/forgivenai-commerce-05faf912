@@ -24,7 +24,7 @@ import {
   WholesaleProductType,
   WholesaleTaxClassification,
 } from "@/services/wholesale/wholesalePricingEngine";
-import { AlertTriangle, CheckCircle2, Plus, Calculator, ShieldCheck, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Plus, Calculator, ShieldCheck, Loader2, Upload, X, ImageIcon } from "lucide-react";
 
 interface WholesaleProductFormDialogProps {
   open: boolean;
@@ -79,7 +79,7 @@ export function WholesaleProductFormDialog({
     queryFn: async () => {
       const { data } = await (supabase as any)
         .from("products")
-        .select("id, name, category, price, stock_quantity, vendor_sku")
+        .select("id, name, category, price, stock_quantity, vendor_sku, images, description")
         .order("name", { ascending: true });
       return (data || []) as any[];
     },
@@ -93,6 +93,9 @@ export function WholesaleProductFormDialog({
   }, [dbUnits]);
 
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [images, setImages] = useState<string[]>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [sku, setSku] = useState("");
   const [productId, setProductId] = useState<string>("none");
   const [category, setCategory] = useState("Clothing");
@@ -129,6 +132,8 @@ export function WholesaleProductFormDialog({
     if (!open) return;
     if (editingProduct) {
       setName(editingProduct.name || "");
+      setDescription(editingProduct.description || "");
+      setImages(Array.isArray(editingProduct.images) ? editingProduct.images : []);
       setSku(editingProduct.sku || "");
       setProductId(editingProduct.product_id || "none");
       setCategory(editingProduct.category || "Clothing");
@@ -154,6 +159,8 @@ export function WholesaleProductFormDialog({
       setStatus(editingProduct.status || "active");
     } else {
       setName("");
+      setDescription("");
+      setImages([]);
       setSku("");
       setProductId("none");
       setCategory("Clothing");
@@ -215,6 +222,27 @@ export function WholesaleProductFormDialog({
       const baseSku = p.sku || p.vendor_sku;
       if (baseSku && !sku.trim()) setSku(`WS-${baseSku}`);
       if (p.price && !retailComparePrice) setRetailComparePrice(String(p.price));
+      if (p.description && !description.trim()) setDescription(p.description);
+      if (images.length === 0 && Array.isArray(p.images) && p.images.length > 0) {
+        setImages(p.images.slice(0, 4));
+      }
+    }
+  };
+
+  const handleImageUpload = async (file: File) => {
+    try {
+      setUploadingImage(true);
+      const ext = file.name.split(".").pop() || "jpg";
+      const filePath = `wholesale_images/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+      const { error } = await supabase.storage.from("vendor-products").upload(filePath, file);
+      if (error) throw error;
+      const { data: { publicUrl } } = supabase.storage.from("vendor-products").getPublicUrl(filePath);
+      setImages((prev) => [...prev, publicUrl].slice(0, 5));
+      toast({ title: "Product image uploaded" });
+    } catch (e: any) {
+      toast({ variant: "destructive", title: "Image upload failed", description: e.message });
+    } finally {
+      setUploadingImage(false);
     }
   };
 
@@ -288,6 +316,24 @@ export function WholesaleProductFormDialog({
       if (!pricingPreview.valid) {
         throw new Error(pricingPreview.errors.join(" "));
       }
+      if (status === "active") {
+        const minBale = Number(policy?.wholesale_bale_markup_min ?? 50000);
+        const maxBale = Number(policy?.wholesale_bale_markup_max ?? 150000);
+        if (
+          productType === "second_hand_bale" &&
+          (pricingPreview.plannedFscMarkup < minBale || pricingPreview.plannedFscMarkup > maxBale) &&
+          !exceptionNote.trim()
+        ) {
+          throw new Error(`Second-hand bale markup outside MWK ${minBale.toLocaleString()}–${maxBale.toLocaleString()} requires an approved pricing exception note before publishing.`);
+        }
+        if (
+          pricingPreview.resellerEarningRoomPerBaseUnit !== null &&
+          pricingPreview.resellerEarningRoomPerBaseUnit <= 0 &&
+          !exceptionNote.trim()
+        ) {
+          throw new Error("Reseller earning room vs FSC retail price is zero or negative. Record an approved pricing exception note before publishing.");
+        }
+      }
       const fractional = isMeasuredUnit(sellingUnit, dbUnits);
       const qtyCheck = validateWholesaleQuantity(
         Number(minOrderQty),
@@ -300,6 +346,8 @@ export function WholesaleProductFormDialog({
       const { data: { user } } = await supabase.auth.getUser();
       const payload: any = {
         name: name.trim(),
+        description: description.trim() || null,
+        images,
         sku: sku.trim() || null,
         product_id: productId === "none" ? null : productId,
         category,
@@ -375,6 +423,46 @@ export function WholesaleProductFormDialog({
               <div className="space-y-1 sm:col-span-2">
                 <label className="text-xs font-semibold">Wholesale Product Name *</label>
                 <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Women's Patent Flats (12-Pair Carton) or Grade-A Ladies Tops Bale" />
+              </div>
+
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-xs font-semibold">Catalogue Description &amp; Seal / Grade Notes</label>
+                <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Assortment notes, sealed bale origin, sizing mix, or packing details..." />
+              </div>
+
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className="text-xs font-semibold flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-muted-foreground" /> Wholesale Product Images (Up to 5)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {images.map((url, idx) => (
+                    <div key={idx} className="relative w-14 h-14 rounded-lg overflow-hidden border bg-muted">
+                      <img src={url} alt="" className="w-full h-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+                        className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                  {images.length < 5 && (
+                    <label className="w-14 h-14 rounded-lg border-2 border-dashed flex flex-col items-center justify-center cursor-pointer hover:bg-muted/40 text-[10px] text-muted-foreground">
+                      {uploadingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={uploadingImage}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleImageUpload(f);
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-1">

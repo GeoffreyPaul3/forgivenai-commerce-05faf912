@@ -8,9 +8,14 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { Boxes, Search, ShoppingCart, ShieldAlert, CheckCircle2, Info, Clock, Building2 } from "lucide-react";
+import { Boxes, Search, ShoppingCart, ShieldAlert, CheckCircle2, Info, Clock, Building2, Plus, Trash2 } from "lucide-react";
 import { useWholesalerProfile, useFscBankSettings } from "./WholesalerDashboard";
 import { isMeasuredUnit, validateWholesaleQuantity } from "@/lib/wholesaleUnits";
+
+interface BasketItem {
+  product: any;
+  quantity: number;
+}
 
 export default function WholesaleCatalogPage() {
   const { toast } = useToast();
@@ -24,19 +29,9 @@ export default function WholesaleCatalogPage() {
   const [selectedItem, setSelectedItem] = useState<any>(null);
   const [orderQty, setOrderQty] = useState<string>("1");
   const [orderNotes, setOrderNotes] = useState<string>("");
+  const [basket, setBasket] = useState<BasketItem[]>([]);
+  const [showBasket, setShowBasket] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<any>(null);
-
-  const { data: policy } = useQuery({
-    queryKey: ["active-policy-vat-flag"],
-    queryFn: async () => {
-      const { data } = await (supabase as any)
-        .from("pricing_policies")
-        .select("vat_registered, vat_pricing_rate, wholesale_quote_expiry_hours")
-        .eq("is_active", true)
-        .maybeSingle();
-      return data as any;
-    },
-  });
 
   const { data: customUnits = [] } = useQuery({
     queryKey: ["wholesale-units-list"],
@@ -46,13 +41,13 @@ export default function WholesaleCatalogPage() {
     },
   });
 
+  // Read strictly from wholesale_catalogue_public so supplier costs & FSC markup are never exposed to resellers
   const { data: products = [], isLoading } = useQuery({
-    queryKey: ["wholesale-catalogue-active"],
+    queryKey: ["wholesale-catalogue-public"],
     queryFn: async () => {
       const { data, error } = await (supabase as any)
-        .from("wholesale_products")
+        .from("wholesale_catalogue_public")
         .select("*")
-        .eq("status", "active")
         .order("created_at", { ascending: false });
       if (error) throw error;
       return data || [];
@@ -70,40 +65,71 @@ export default function WholesaleCatalogPage() {
       if (typeFilter !== "all" && p.product_type !== typeFilter) return false;
       if (categoryFilter !== "all" && p.category !== categoryFilter) return false;
       if (search.trim()) {
-        const hay = `${p.name} ${p.sku || ""} ${p.category || ""} ${p.selling_unit} ${p.contents_description || ""}`.toLowerCase();
+        const hay = `${p.name} ${p.sku || ""} ${p.category || ""} ${p.selling_unit} ${p.contents_description || ""} ${p.description || ""}`.toLowerCase();
         if (!hay.includes(search.toLowerCase().trim())) return false;
       }
       return true;
     });
   }, [products, typeFilter, categoryFilter, search]);
 
-  const placeOrder = useMutation({
-    mutationFn: async () => {
-      if (!reseller?.id) {
-        throw new Error("Approved wholesale reseller profile is required to place wholesale orders.");
-      }
-      if (reseller.status !== "active") {
-        throw new Error(`Your reseller account is currently ${reseller.status}. Contact Business Development for activation.`);
-      }
+  const validateLine = (item: any, qtyNum: number) => {
+    if (!reseller?.id) {
+      throw new Error("Approved wholesale reseller profile is required to place wholesale orders.");
+    }
+    if (reseller.status !== "active") {
+      throw new Error(`Your reseller account is currently ${reseller.status}. Contact Business Development for activation.`);
+    }
+    const fractional = isMeasuredUnit(item.selling_unit, customUnits);
+    const check = validateWholesaleQuantity(
+      qtyNum,
+      Number(item.min_order_qty || 1),
+      Number(item.qty_increment || 1),
+      fractional
+    );
+    if (!check.valid) throw new Error(check.error);
+
+    const available = Number(item.available_quantity ?? Math.max(0, Number(item.stock_quantity || 0) - Number(item.reserved_quantity || 0)));
+    if (qtyNum > available) {
+      throw new Error(`Only ${available} ${item.selling_unit}(s) available right now for ${item.name}.`);
+    }
+  };
+
+  const addToBasket = () => {
+    try {
       const qtyNum = Number(orderQty);
-      const fractional = isMeasuredUnit(selectedItem.selling_unit, customUnits);
-      const check = validateWholesaleQuantity(
-        qtyNum,
-        Number(selectedItem.min_order_qty || 1),
-        Number(selectedItem.qty_increment || 1),
-        fractional
-      );
-      if (!check.valid) throw new Error(check.error);
+      validateLine(selectedItem, qtyNum);
+      setBasket((prev) => {
+        const existingIdx = prev.findIndex((b) => b.product.id === selectedItem.id);
+        if (existingIdx >= 0) {
+          const next = [...prev];
+          next[existingIdx] = { product: selectedItem, quantity: qtyNum };
+          return next;
+        }
+        return [...prev, { product: selectedItem, quantity: qtyNum }];
+      });
+      toast({ title: "Added to Wholesale Order Basket", description: `${qtyNum} ${selectedItem.selling_unit} of ${selectedItem.name}` });
+      setSelectedItem(null);
+    } catch (e: any) {
+      toast({ variant: "destructive", title: "Quantity Check", description: e.message });
+    }
+  };
 
-      const available = Math.max(0, Number(selectedItem.stock_quantity || 0) - Number(selectedItem.reserved_quantity || 0));
-      if (qtyNum > available) {
-        throw new Error(`Only ${available} ${selectedItem.selling_unit}(s) available right now.`);
+  const submitWholesaleOrder = useMutation({
+    mutationFn: async (lines: BasketItem[]) => {
+      if (!reseller?.id) throw new Error("Approved wholesale reseller profile is required.");
+      if (lines.length === 0) throw new Error("Your wholesale basket is empty.");
+      for (const line of lines) {
+        validateLine(line.product, line.quantity);
       }
 
-      const { data, error } = await (supabase as any).rpc("place_wholesale_order", {
+      const payloadItems = lines.map((l) => ({
+        wholesale_product_id: l.product.id,
+        quantity: l.quantity,
+      }));
+
+      const { data, error } = await (supabase as any).rpc("place_wholesale_basket_order", {
         p_wholesaler_id: reseller.id,
-        p_wholesale_product_id: selectedItem.id,
-        p_quantity: qtyNum,
+        p_items: payloadItems,
         p_notes: orderNotes || null,
         p_assigned_staff_name: reseller.assigned_officer_name || "Wholesale & Reseller Sales Officer",
       });
@@ -111,14 +137,17 @@ export default function WholesaleCatalogPage() {
       return data;
     },
     onSuccess: (order) => {
-      queryClient.invalidateQueries({ queryKey: ["wholesale-catalogue-active"] });
+      queryClient.invalidateQueries({ queryKey: ["wholesale-catalogue-public"] });
       queryClient.invalidateQueries({ queryKey: ["wholesaler-orders-summary"] });
       queryClient.invalidateQueries({ queryKey: ["wholesaler-orders-list"] });
       setPlacedOrder(order);
       setSelectedItem(null);
+      setShowBasket(false);
+      setBasket([]);
+      setOrderNotes("");
       toast({
-        title: "Wholesale order reserved",
-        description: `Reference ${order.order_reference} created. Complete bank transfer and upload proof to release stock.`,
+        title: "Wholesale Quote / Order Reserved",
+        description: `Reference ${order.order_reference} created. Awaiting Operations supply confirmation before bank transfer.`,
       });
     },
     onError: (err: any) => {
@@ -127,10 +156,16 @@ export default function WholesaleCatalogPage() {
   });
 
   const openOrderDialog = (item: any) => {
+    const existing = basket.find((b) => b.product.id === item.id);
     setSelectedItem(item);
-    setOrderQty(String(item.min_order_qty || 1));
+    setOrderQty(String(existing?.quantity || item.min_order_qty || 1));
     setOrderNotes("");
   };
+
+  const basketTotal = useMemo(
+    () => basket.reduce((sum, b) => sum + Number(b.product.wholesale_price || 0) * b.quantity, 0),
+    [basket]
+  );
 
   return (
     <div className="space-y-6">
@@ -143,11 +178,21 @@ export default function WholesaleCatalogPage() {
             Quantity 1 = 1 stated selling unit. Separate pricing for Brand-New Stock and Second-Hand Bales under Wholesale Policy v4.1.
           </p>
         </div>
-        {reseller && (
-          <Badge variant={reseller.status === "active" ? "default" : "secondary"} className="self-start sm:self-auto">
-            {reseller.business_name} · {reseller.status}
-          </Badge>
-        )}
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {reseller && (
+            <Badge variant={reseller.status === "active" ? "default" : "secondary"}>
+              {reseller.business_name} · {reseller.status}
+            </Badge>
+          )}
+          <Button
+            variant={basket.length > 0 ? "default" : "outline"}
+            onClick={() => setShowBasket(true)}
+            className="gap-2"
+          >
+            <ShoppingCart className="w-4 h-4" />
+            Order Basket ({basket.length})
+          </Button>
+        </div>
       </div>
 
       {!reseller && (
@@ -199,13 +244,14 @@ export default function WholesaleCatalogPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((item: any) => {
-            const available = Math.max(0, Number(item.stock_quantity || 0) - Number(item.reserved_quantity || 0));
+            const available = Number(item.available_quantity ?? Math.max(0, Number(item.stock_quantity || 0) - Number(item.reserved_quantity || 0)));
             const isBale = item.product_type === "second_hand_bale";
+            const inBasket = basket.find((b) => b.product.id === item.id);
             return (
               <Card key={item.id} className="overflow-hidden border-border/60 flex flex-col justify-between hover:border-amber-500/40 transition-colors">
                 <div>
                   {item.images?.[0] && (
-                    <div className="h-40 w-full bg-muted overflow-hidden">
+                    <div className="h-44 w-full bg-muted overflow-hidden">
                       <img src={item.images[0]} alt={item.name} className="w-full h-full object-cover" />
                     </div>
                   )}
@@ -222,6 +268,7 @@ export default function WholesaleCatalogPage() {
                     <CardDescription className="text-xs">
                       {item.category}{item.subcategory ? ` → ${item.subcategory}` : ""}{item.sku ? ` · SKU: ${item.sku}` : ""}
                     </CardDescription>
+                    {item.description && <p className="text-xs text-muted-foreground line-clamp-2 pt-1">{item.description}</p>}
                   </CardHeader>
                   <CardContent className="space-y-3 text-xs">
                     <div className="p-3 rounded-xl bg-muted/40 border border-border/50">
@@ -230,9 +277,9 @@ export default function WholesaleCatalogPage() {
                         MWK {Number(item.wholesale_price || 0).toLocaleString()}
                       </p>
                       <p className="text-[10px] text-muted-foreground mt-0.5">
-                        {policy?.vat_registered && item.tax_classification === "standard"
-                          ? `Incl. ${policy?.vat_pricing_rate ?? 17.5}% VAT (MWK ${Number(item.output_vat_amount || 0).toLocaleString()})`
-                          : "Direct wholesale price (VAT not charged while unregistered / tax-exempt)"}
+                        {item.fsc_vat_registered && item.tax_classification === "standard"
+                          ? `Incl. ${item.vat_rate_pct ?? 17.5}% VAT (MWK ${Number(item.output_vat_amount || 0).toLocaleString()})`
+                          : "Direct wholesale price (No VAT charged)"}
                       </p>
                     </div>
 
@@ -271,7 +318,13 @@ export default function WholesaleCatalogPage() {
                     onClick={() => openOrderDialog(item)}
                   >
                     <ShoppingCart className="w-4 h-4" />
-                    {reseller?.status !== "active" ? "Approved Resellers Only" : available <= 0 ? "Out of Stock" : "Order by " + item.selling_unit}
+                    {reseller?.status !== "active"
+                      ? "Approved Resellers Only"
+                      : available <= 0
+                      ? "Out of Stock"
+                      : inBasket
+                      ? `Update Qty (${inBasket.quantity} in basket)`
+                      : `Order / Add ${item.selling_unit}`}
                   </Button>
                 </div>
               </Card>
@@ -280,14 +333,13 @@ export default function WholesaleCatalogPage() {
         </div>
       )}
 
-      {/* Order Placement Dialog */}
+      {/* Single Item Qty / Add to Basket / Quick Order Dialog */}
       <Dialog open={!!selectedItem} onOpenChange={(o) => !o && setSelectedItem(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-heading">Place Wholesale Order</DialogTitle>
+            <DialogTitle className="font-heading">Select Wholesale Quantity</DialogTitle>
             <DialogDescription>
-              A quantity of 1 = 1 <strong>{selectedItem?.selling_unit}</strong>. Quote reservations expire automatically after{" "}
-              {selectedItem?.quote_expiry_hours || 48} hours if unpaid.
+              Quantity 1 = 1 <strong>{selectedItem?.selling_unit}</strong>. Stock is reserved on submission while Operations confirms supply before requesting transfer.
             </DialogDescription>
           </DialogHeader>
           {selectedItem && (
@@ -319,24 +371,85 @@ export default function WholesaleCatalogPage() {
                 />
               </div>
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-between">
-                <span className="text-xs font-semibold">Accepted Wholesale Total</span>
+                <span className="text-xs font-semibold">Line Subtotal</span>
                 <span className="text-lg font-heading font-black">
                   MWK {(Number(orderQty || 0) * Number(selectedItem.wholesale_price || 0)).toLocaleString()}
                 </span>
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" onClick={addToBasket} className="gap-1.5">
+                  <Plus className="w-4 h-4" /> Add to Basket
+                </Button>
+                <Button
+                  disabled={submitWholesaleOrder.isPending}
+                  onClick={() => submitWholesaleOrder.mutate([{ product: selectedItem, quantity: Number(orderQty) }])}
+                >
+                  {submitWholesaleOrder.isPending ? "Submitting..." : "Submit Single Order"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Multi-Item Basket Dialog */}
+      <Dialog open={showBasket} onOpenChange={setShowBasket}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-heading">Wholesale Order Basket</DialogTitle>
+            <DialogDescription>
+              Combine multiple brand-new lines and sealed bales under one unified Wholesale Order Reference.
+            </DialogDescription>
+          </DialogHeader>
+          {basket.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">No items added yet.</p>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {basket.map((b) => (
+                  <div key={b.product.id} className="flex items-center justify-between p-3 rounded-xl border bg-muted/20 text-xs">
+                    <div>
+                      <p className="font-bold text-sm">{b.product.name}</p>
+                      <p className="text-muted-foreground">
+                        {b.quantity} {b.product.selling_unit} × MWK {Number(b.product.wholesale_price).toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold">MWK {(b.quantity * Number(b.product.wholesale_price)).toLocaleString()}</span>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-destructive"
+                        onClick={() => setBasket((prev) => prev.filter((item) => item.product.id !== b.product.id))}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <Input
+                placeholder="Order notes / depot pickup or courier instructions..."
+                value={orderNotes}
+                onChange={(e) => setOrderNotes(e.target.value)}
+              />
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-between">
+                <span className="text-xs font-bold">Total Wholesale Quote</span>
+                <span className="text-xl font-heading font-black">MWK {basketTotal.toLocaleString()}</span>
+              </div>
               <Button
                 className="w-full"
-                disabled={placeOrder.isPending}
-                onClick={() => placeOrder.mutate()}
+                disabled={submitWholesaleOrder.isPending}
+                onClick={() => submitWholesaleOrder.mutate(basket)}
               >
-                {placeOrder.isPending ? "Reserving Stock..." : "Confirm Order & Get Bank Transfer Ref"}
+                {submitWholesaleOrder.isPending ? "Submitting Consolidated Order..." : "Submit Wholesale Quote / Order"}
               </Button>
             </div>
           )}
         </DialogContent>
       </Dialog>
 
-      {/* Bank Transfer Confirmation Dialog */}
+      {/* Order Reserved / Supply Confirmation Notice Dialog */}
       <Dialog open={!!placedOrder} onOpenChange={(o) => !o && setPlacedOrder(null)}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
@@ -344,19 +457,25 @@ export default function WholesaleCatalogPage() {
               <CheckCircle2 className="w-5 h-5" /> Wholesale Order Reserved
             </DialogTitle>
             <DialogDescription>
-              Direct bank transfer is our recommended settlement method. Transfer the exact total using your Order Reference, then upload your proof in My Wholesale Orders.
+              Stock is reserved. Operations will verify physical/supplier availability before requesting your bank transfer to protect your funds.
             </DialogDescription>
           </DialogHeader>
           {placedOrder && (
             <div className="space-y-4 text-sm">
               <div className="p-4 rounded-xl bg-muted/50 border space-y-2">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Order Reference (USE ON TRANSFER)</span>
+                  <span className="text-muted-foreground">Order Reference</span>
                   <span className="font-mono font-black text-primary">{placedOrder.order_reference}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Total Payable</span>
+                  <span className="text-muted-foreground">Quoted Total</span>
                   <span className="font-black">MWK {Number(placedOrder.total).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Supply Status</span>
+                  <Badge variant="secondary">
+                    {placedOrder.supply_confirmed ? "Confirmed — Ready for Transfer" : "Pending Operations Supply Check"}
+                  </Badge>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Quote Expiry</span>
@@ -366,7 +485,7 @@ export default function WholesaleCatalogPage() {
 
               <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-1.5">
                 <p className="font-bold flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
-                  <Building2 className="w-4 h-4" /> FSC Bank Account Details
+                  <Building2 className="w-4 h-4" /> FSC Bank Transfer Reference Guide
                 </p>
                 <p>Bank: <strong>{bankInfo.fsc_bank_name || "National Bank of Malawi"}</strong></p>
                 <p>Account Name: <strong>{bankInfo.fsc_bank_account_name || "Forgiven Shopping Centre"}</strong></p>
@@ -376,7 +495,9 @@ export default function WholesaleCatalogPage() {
 
               <div className="text-xs text-muted-foreground flex items-start gap-2">
                 <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>Stock is reserved pending Finance receipt verification. Packing releases automatically after Finance confirms received funds and Operations confirms stock.</span>
+                <span>
+                  Visit <strong>My Wholesale Orders</strong> once Operations confirms supply to submit your bank transfer proof. Finance must confirm receipt before packing begins.
+                </span>
               </div>
             </div>
           )}

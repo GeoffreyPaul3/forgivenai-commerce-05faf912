@@ -262,6 +262,21 @@ export interface WholesaleOrderMeasurementRow {
   payment_status?: string | null;
   status?: string | null;
   is_demo?: boolean | null;
+  items?: Array<{
+    product_type?: string | null;
+    quantity?: number | null;
+    price?: number | null;
+    net_acquisition_cost?: number | null;
+    output_vat_amount?: number | null;
+    realized_markup?: number | null;
+  }> | null;
+}
+
+export interface WholesaleClaimAdjustmentRow {
+  order_id: string;
+  status?: string | null;
+  remedy_type?: string | null;
+  credit_note_amount?: number | null;
 }
 
 export interface WholesaleProductLineReport {
@@ -274,6 +289,7 @@ export interface WholesaleProductLineReport {
   acquisitionCost: number;
   fscMarkup: number;
   actualPackagingHandling: number;
+  creditNoteAdjustments: number;
   remainingContribution: number;
   supplierPayable: number;
   outputVatLiability: number;
@@ -283,9 +299,11 @@ export interface WholesaleProductLineReport {
  * Brief v4.1 Section 7 Measurement:
  * "Report brand-new stock and second-hand bales separately, showing revenue excluding VAT,
  * acquisition cost, FSC markup, actual packaging/handling expenses, remaining contribution and supplier amounts payable."
+ * Handles mixed multi-item wholesale orders line-by-line and deducts settled credit notes.
  */
 export function buildWholesaleMeasurementReport(
-  orders: WholesaleOrderMeasurementRow[]
+  orders: WholesaleOrderMeasurementRow[],
+  claims: WholesaleClaimAdjustmentRow[] = []
 ): WholesaleProductLineReport[] {
   const validOrders = orders.filter(
     (o) =>
@@ -294,6 +312,20 @@ export function buildWholesaleMeasurementReport(
       o.status !== "refunded" &&
       ["paid", "confirmed", "processing", "shipped", "delivered"].includes(o.status || "")
   );
+
+  const settledClaimByOrder = new Map<string, number>();
+  for (const c of claims) {
+    if (
+      c.status === "settled" &&
+      (c.remedy_type === "credit_note" || c.remedy_type === "partial_refund") &&
+      Number(c.credit_note_amount || 0) > 0
+    ) {
+      settledClaimByOrder.set(
+        c.order_id,
+        (settledClaimByOrder.get(c.order_id) || 0) + Number(c.credit_note_amount || 0)
+      );
+    }
+  }
 
   const buckets: Record<"brand_new" | "second_hand_bale", WholesaleProductLineReport> = {
     brand_new: {
@@ -306,6 +338,7 @@ export function buildWholesaleMeasurementReport(
       acquisitionCost: 0,
       fscMarkup: 0,
       actualPackagingHandling: 0,
+      creditNoteAdjustments: 0,
       remainingContribution: 0,
       supplierPayable: 0,
       outputVatLiability: 0,
@@ -320,6 +353,7 @@ export function buildWholesaleMeasurementReport(
       acquisitionCost: 0,
       fscMarkup: 0,
       actualPackagingHandling: 0,
+      creditNoteAdjustments: 0,
       remainingContribution: 0,
       supplierPayable: 0,
       outputVatLiability: 0,
@@ -327,6 +361,50 @@ export function buildWholesaleMeasurementReport(
   };
 
   for (const o of validOrders) {
+    const handling = Number(o.wholesale_actual_handling_cost || 0);
+    const claimAdj = settledClaimByOrder.get(o.id) || 0;
+    const orderItems = Array.isArray(o.items) ? o.items : [];
+
+    // Line-by-line allocation when item snapshots are present (handles mixed wholesale baskets accurately)
+    if (orderItems.length > 0 && orderItems.some((it) => it.product_type)) {
+      const seenBuckets = new Set<"brand_new" | "second_hand_bale">();
+      const orderGross = Math.max(1, Number(o.total || 0));
+
+      for (const item of orderItems) {
+        const key: "brand_new" | "second_hand_bale" =
+          item.product_type === "second_hand_bale" ? "second_hand_bale" : "brand_new";
+        const b = buckets[key];
+        const qty = Number(item.quantity || 0);
+        const lineGross = Number(item.price || 0) * qty;
+        const share = lineGross / orderGross;
+        const lineVat = Number(item.output_vat_amount || 0) * qty;
+        const lineAcq = Number(item.net_acquisition_cost || 0) * qty;
+        const lineRevExVat = Math.max(0, lineGross - lineVat);
+        const lineMarkup =
+          item.realized_markup !== undefined && item.realized_markup !== null
+            ? Number(item.realized_markup) * qty
+            : Math.max(0, lineRevExVat - lineAcq);
+        const lineHandling = handling * share;
+        const lineClaim = claimAdj * share;
+
+        if (!seenBuckets.has(key)) {
+          b.orderCount += 1;
+          seenBuckets.add(key);
+        }
+        b.totalUnits += qty;
+        b.grossBilled += lineGross;
+        b.revenueExVat += lineRevExVat;
+        b.acquisitionCost += lineAcq;
+        b.fscMarkup += lineMarkup;
+        b.actualPackagingHandling += lineHandling;
+        b.creditNoteAdjustments += lineClaim;
+        b.remainingContribution += lineMarkup - lineHandling - lineClaim;
+        b.supplierPayable += lineAcq;
+        b.outputVatLiability += lineVat;
+      }
+      continue;
+    }
+
     const key: "brand_new" | "second_hand_bale" =
       o.wholesale_product_type === "second_hand_bale" ? "second_hand_bale" : "brand_new";
     const b = buckets[key];
@@ -334,7 +412,6 @@ export function buildWholesaleMeasurementReport(
     const gross = Number(o.total || 0);
     const acq = Number(o.total_vendor_cost || 0);
     const markup = Number(o.fsc_markup_total || 0);
-    const handling = Number(o.wholesale_actual_handling_cost || 0);
 
     b.orderCount += 1;
     b.totalUnits += Number(o.wholesale_quantity || 0);
@@ -343,7 +420,8 @@ export function buildWholesaleMeasurementReport(
     b.acquisitionCost += acq;
     b.fscMarkup += markup;
     b.actualPackagingHandling += handling;
-    b.remainingContribution += markup - handling;
+    b.creditNoteAdjustments += claimAdj;
+    b.remainingContribution += markup - handling - claimAdj;
     b.supplierPayable += acq;
     b.outputVatLiability += vat;
   }

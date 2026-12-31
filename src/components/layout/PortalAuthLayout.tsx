@@ -203,12 +203,12 @@ export default function PortalAuthLayout({
         <div className="flex items-center gap-2">
           <button 
             onClick={() => {
-              window.location.href = getRedirectUrl(isAgent ? "vendor" : "agent");
+              window.location.href = getRedirectUrl(mode === "agent" ? "vendor" : mode === "wholesaler" ? "vendor" : "agent");
             }}
             className={`flex items-center gap-1.5 border ${isAgent ? 'border-[#3c1c4b]/20 text-[#3c1c4b]' : 'border-[#1c2c5b]/20 text-[#1c2c5b]'} px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-white shadow-sm transition-all`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>{isAgent ? "Agent Portal" : mode === "wholesaler" ? "Wholesale Portal" : "Vendor Portal"}</span>
+            <span>{mode === "agent" ? "Vendor Portal" : mode === "wholesaler" ? "Vendor Portal" : "Agent Portal"}</span>
           </button>
           
           <button 

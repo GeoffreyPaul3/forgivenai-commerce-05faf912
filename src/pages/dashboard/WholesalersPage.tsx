@@ -47,6 +47,14 @@ export default function WholesalersPage() {
   const [claimInspected, setClaimInspected] = useState(false);
   const [claimResaleOk, setClaimResaleOk] = useState(false);
   const [claimNotes, setClaimNotes] = useState("");
+  const [matchReceipt, setMatchReceipt] = useState<any>(null);
+  const [matchOrderId, setMatchOrderId] = useState<string>("");
+  const [showUnmatchedModal, setShowUnmatchedModal] = useState(false);
+  const [unmatchedRef, setUnmatchedRef] = useState("");
+  const [unmatchedBank, setUnmatchedBank] = useState("National Bank of Malawi");
+  const [unmatchedAmt, setUnmatchedAmt] = useState("");
+  const [unmatchedNotes, setUnmatchedNotes] = useState("");
+  const [editReseller, setEditReseller] = useState<any>(null);
 
   // New Reseller creation form
   const [resellerForm, setResellerForm] = useState({
@@ -267,7 +275,11 @@ export default function WholesalersPage() {
 
   const cancelExpiredOrder = useMutation({
     mutationFn: async (orderId: string) => {
-      const { error } = await (supabase as any).rpc("cancel_expired_wholesale_order", { p_order_id: orderId });
+      const { error } = await (supabase as any).rpc("resolve_late_expired_wholesale_order", {
+        p_order_id: orderId,
+        p_action: "cancel_and_restore",
+        p_note: "Expired unpaid quote cancelled & reserved stock restored",
+      });
       if (error) throw error;
     },
     onSuccess: () => {
@@ -276,6 +288,117 @@ export default function WholesalersPage() {
       toast({ title: "Reservation cancelled & stock restored" });
     },
     onError: (err: any) => toast({ variant: "destructive", title: "Failed to cancel reservation", description: err.message }),
+  });
+
+  const confirmSupply = useMutation({
+    mutationFn: async (orderId: string) => {
+      const { error } = await (supabase as any).rpc("confirm_wholesale_supply_and_request_payment", {
+        p_order_id: orderId,
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-wholesale-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      toast({ title: "Supply confirmed & Bank Transfer requested" });
+    },
+    onError: (err: any) => toast({ variant: "destructive", title: "Supply check failed", description: err.message }),
+  });
+
+  const extendExpiredOrder = useMutation({
+    mutationFn: async (orderId: string) => {
+      const { error } = await (supabase as any).rpc("resolve_late_expired_wholesale_order", {
+        p_order_id: orderId,
+        p_action: "extend_and_reconfirm",
+        p_note: "Extended 48h after staff supply re-verification",
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-wholesale-orders"] });
+      toast({ title: "Reservation extended 48 hours" });
+    },
+    onError: (err: any) => toast({ variant: "destructive", title: "Extension failed", description: err.message }),
+  });
+
+  const logUnmatchedTransfer = useMutation({
+    mutationFn: async () => {
+      if (!unmatchedRef.trim() || Number(unmatchedAmt) <= 0) {
+        throw new Error("Bank reference and positive amount are required.");
+      }
+      const { data: { user } } = await supabase.auth.getUser();
+      const { error } = await (supabase as any).from("wholesale_bank_receipts").insert({
+        bank_reference: unmatchedRef.trim(),
+        bank_name: unmatchedBank.trim() || "Bank Transfer",
+        transfer_date: new Date().toISOString().slice(0, 10),
+        amount_expected: 0,
+        amount_submitted: Number(unmatchedAmt),
+        amount_verified: Number(unmatchedAmt),
+        receipt_classification: "unmatched",
+        status: "unmatched",
+        submitted_by: user?.id || null,
+        finance_notes: unmatchedNotes.trim() || "Logged from bank statement for matching",
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-wholesale-receipts"] });
+      setShowUnmatchedModal(false);
+      setUnmatchedRef("");
+      setUnmatchedAmt("");
+      setUnmatchedNotes("");
+      toast({ title: "Unmatched bank transfer recorded for Finance reconciliation" });
+    },
+    onError: (err: any) => toast({ variant: "destructive", title: "Failed to log transfer", description: err.message }),
+  });
+
+  const matchReceiptToOrder = useMutation({
+    mutationFn: async () => {
+      if (!matchReceipt || !matchOrderId) throw new Error("Select a wholesale order to match.");
+      const { error } = await (supabase as any).rpc("match_wholesale_bank_receipt", {
+        p_receipt_id: matchReceipt.id,
+        p_order_id: matchOrderId,
+        p_decision: "verified",
+        p_verified_amount: Number(matchReceipt.amount_verified || matchReceipt.amount_submitted),
+        p_notes: "Matched & verified by Finance",
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-wholesale-receipts"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-wholesale-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      setMatchReceipt(null);
+      setMatchOrderId("");
+      toast({ title: "Bank receipt matched & payment confirmed" });
+    },
+    onError: (err: any) => toast({ variant: "destructive", title: "Matching failed", description: err.message }),
+  });
+
+  const updateResellerProfile = useMutation({
+    mutationFn: async () => {
+      if (!editReseller) return;
+      const { error } = await (supabase as any)
+        .from("wholesalers")
+        .update({
+          business_name: editReseller.business_name,
+          contact_person: editReseller.contact_person,
+          phone: editReseller.phone,
+          address: editReseller.address,
+          reseller_type: editReseller.reseller_type,
+          tin_number: editReseller.tin_number,
+          assigned_officer_name: editReseller.assigned_officer_name,
+          notes: editReseller.notes,
+        })
+        .eq("id", editReseller.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin-wholesalers-list"] });
+      setEditReseller(null);
+      toast({ title: "Reseller details saved" });
+    },
+    onError: (err: any) => toast({ variant: "destructive", title: "Update failed", description: err.message }),
   });
 
   const saveBankSettings = useMutation({
@@ -330,7 +453,10 @@ export default function WholesalersPage() {
     onError: (err: any) => toast({ variant: "destructive", title: "Claim update failed", description: err.message }),
   });
 
-  const measurementReport = useMemo(() => buildWholesaleMeasurementReport(wholesaleOrders), [wholesaleOrders]);
+  const measurementReport = useMemo(
+    () => buildWholesaleMeasurementReport(wholesaleOrders, claims),
+    [wholesaleOrders, claims]
+  );
 
   const filteredResellers = useMemo(() => {
     const t = search.trim().toLowerCase();
@@ -465,6 +591,11 @@ export default function WholesalersPage() {
                         }>{w.status}</Badge>
                       </TableCell>
                       <TableCell className="text-right space-x-1">
+                        {canManageCatalog && (
+                          <Button size="sm" variant="ghost" onClick={() => setEditReseller({ ...w })}>
+                            Edit
+                          </Button>
+                        )}
                         {canApproveResellers && w.status !== "active" && (
                           <Button size="sm" variant="outline" onClick={() => updateResellerStatus.mutate({ id: w.id, status: "active" })}>
                             Approve
@@ -588,24 +719,38 @@ export default function WholesalersPage() {
                           {expired && <p className="text-[10px] text-red-600 mt-0.5 flex items-center gap-1"><Clock className="w-3 h-3" /> Quote Expired</p>}
                         </TableCell>
                         <TableCell className="text-xs">
-                          <p>Stock: <strong>{o.stock_confirmed ? "Confirmed" : "Pending"}</strong></p>
+                          <p>Supply: <strong>{o.supply_confirmed ? "Confirmed" : "Pending Check"}</strong></p>
                           <p>Packing: <strong>{o.packing_released ? "Released" : "Held"}</strong></p>
                         </TableCell>
                         <TableCell className="text-xs">{o.assigned_staff_name || "Wholesale Officer"}</TableCell>
                         <TableCell className="text-right space-x-1">
-                          {canConfirmStock && !o.packing_released && o.status !== "cancelled" && (
+                          {canConfirmStock && !o.supply_confirmed && o.status !== "cancelled" && (
+                            <Button
+                              size="sm"
+                              onClick={() => confirmSupply.mutate(o.id)}
+                              disabled={confirmSupply.isPending}
+                            >
+                              Confirm Supply &amp; Request Pay
+                            </Button>
+                          )}
+                          {canConfirmStock && o.supply_confirmed && !o.packing_released && o.status !== "cancelled" && (
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => { setReleaseOrder(o); setHandlingCostInput(String(o.wholesale_actual_handling_cost || 0)); }}
                             >
-                              <PackageCheck className="w-3.5 h-3.5 mr-1" /> Confirm &amp; Release
+                              <PackageCheck className="w-3.5 h-3.5 mr-1" /> Release Packing
                             </Button>
                           )}
                           {expired && o.status !== "cancelled" && (
-                            <Button size="sm" variant="ghost" className="text-destructive" onClick={() => cancelExpiredOrder.mutate(o.id)}>
-                              Expire Release
-                            </Button>
+                            <>
+                              <Button size="sm" variant="outline" onClick={() => extendExpiredOrder.mutate(o.id)}>
+                                Re-Confirm 48h
+                              </Button>
+                              <Button size="sm" variant="ghost" className="text-destructive" onClick={() => cancelExpiredOrder.mutate(o.id)}>
+                                Expire &amp; Restore
+                              </Button>
+                            </>
                           )}
                         </TableCell>
                       </TableRow>
@@ -620,13 +765,20 @@ export default function WholesalersPage() {
         {/* 4. FINANCE VERIFICATION & FSC BANK SETTINGS */}
         <TabsContent value="finance" className="space-y-6">
           <Card>
-            <CardHeader>
-              <CardTitle className="font-heading text-base flex items-center gap-2">
-                <Banknote className="w-4 h-4 text-primary" /> Bank Transfer Receipts Verification Queue
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Independent Finance confirmation required before packing release. Duplicate bank references are automatically blocked.
-              </CardDescription>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle className="font-heading text-base flex items-center gap-2">
+                  <Banknote className="w-4 h-4 text-primary" /> Bank Transfer Receipts Verification Queue
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Independent Finance confirmation required before packing release. Duplicate bank references are automatically blocked.
+                </CardDescription>
+              </div>
+              {canVerifyFinance && (
+                <Button size="sm" variant="outline" onClick={() => setShowUnmatchedModal(true)} className="shrink-0">
+                  + Log Unmatched Transfer
+                </Button>
+              )}
             </CardHeader>
             <Table>
               <TableHeader>
@@ -661,12 +813,18 @@ export default function WholesalersPage() {
                         {r.proof_url && (
                           <Button size="sm" variant="ghost" onClick={() => window.open(r.proof_url, "_blank")}>View Slip</Button>
                         )}
-                        {canVerifyFinance && r.status === "pending_verification" && (
+                        {canVerifyFinance && ["pending_verification", "underpaid", "overpaid"].includes(r.status) && (
                           <Button
                             size="sm"
-                            onClick={() => { setVerifyTarget(r); setVerifyAmount(String(r.amount_submitted)); setVerifyNotes(""); }}
+                            variant={r.status === "pending_verification" ? "default" : "outline"}
+                            onClick={() => { setVerifyTarget(r); setVerifyAmount(String(r.amount_submitted)); setVerifyNotes(r.finance_notes || ""); }}
                           >
-                            Review &amp; Confirm
+                            {r.status === "pending_verification" ? "Review & Confirm" : "Resolve Exception"}
+                          </Button>
+                        )}
+                        {canVerifyFinance && r.status === "unmatched" && (
+                          <Button size="sm" variant="outline" onClick={() => { setMatchReceipt(r); setMatchOrderId(""); }}>
+                            Match to Order
                           </Button>
                         )}
                       </TableCell>
@@ -798,6 +956,7 @@ export default function WholesalersPage() {
                   <div className="flex justify-between"><span>Acquisition Cost (Supplier Payable)</span><strong>MWK {line.acquisitionCost.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
                   <div className="flex justify-between"><span>FSC Gross Markup</span><strong>MWK {line.fscMarkup.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
                   <div className="flex justify-between"><span>Actual Packaging &amp; Handling Expenses</span><strong>MWK {line.actualPackagingHandling.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
+                  <div className="flex justify-between"><span>Settled Claims / Credit Notes</span><strong>- MWK {line.creditNoteAdjustments.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
                   <div className="flex justify-between border-t pt-2 text-base">
                     <span className="font-bold">Remaining FSC Contribution</span>
                     <strong className="text-emerald-600">MWK {line.remainingContribution.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong>
@@ -981,6 +1140,88 @@ export default function WholesalersPage() {
             <Input placeholder="Resolution notes..." value={claimNotes} onChange={(e) => setClaimNotes(e.target.value)} />
             <Button className="w-full" disabled={submitClaimResolution.isPending} onClick={() => submitClaimResolution.mutate()}>
               Save Claim Resolution
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Reseller Profile Dialog */}
+      <Dialog open={!!editReseller} onOpenChange={(o) => !o && setEditReseller(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-heading">Edit Reseller Commercial Profile</DialogTitle>
+            <DialogDescription>Business Development commercial settings &amp; assigned officer.</DialogDescription>
+          </DialogHeader>
+          {editReseller && (
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-3">
+                <Input placeholder="Business Name" value={editReseller.business_name || ""} onChange={(e) => setEditReseller({ ...editReseller, business_name: e.target.value })} />
+                <Input placeholder="Contact Person" value={editReseller.contact_person || ""} onChange={(e) => setEditReseller({ ...editReseller, contact_person: e.target.value })} />
+                <Input placeholder="Phone" value={editReseller.phone || ""} onChange={(e) => setEditReseller({ ...editReseller, phone: e.target.value })} />
+                <Input placeholder="TIN Number" value={editReseller.tin_number || ""} onChange={(e) => setEditReseller({ ...editReseller, tin_number: e.target.value })} />
+              </div>
+              <Select value={editReseller.reseller_type || "reseller"} onValueChange={(v) => setEditReseller({ ...editReseller, reseller_type: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="reseller">Approved Reseller</SelectItem>
+                  <SelectItem value="sub_distributor">Sub-Distributor</SelectItem>
+                  <SelectItem value="bulk_buyer">Bulk Buyer</SelectItem>
+                  <SelectItem value="institutional">Institutional Buyer</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input placeholder="Address" value={editReseller.address || ""} onChange={(e) => setEditReseller({ ...editReseller, address: e.target.value })} />
+              <Input placeholder="Assigned Sales Officer" value={editReseller.assigned_officer_name || ""} onChange={(e) => setEditReseller({ ...editReseller, assigned_officer_name: e.target.value })} />
+              <Button className="w-full" disabled={updateResellerProfile.isPending} onClick={() => updateResellerProfile.mutate()}>
+                Save Reseller Profile
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Log Unmatched Bank Transfer Modal */}
+      <Dialog open={showUnmatchedModal} onOpenChange={setShowUnmatchedModal}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-heading">Log Unmatched Bank Transfer</DialogTitle>
+            <DialogDescription>Record an incoming transfer found on bank statements lacking a clear order reference.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <Input placeholder="Bank Statement Reference *" value={unmatchedRef} onChange={(e) => setUnmatchedRef(e.target.value)} />
+            <Input placeholder="Bank Name" value={unmatchedBank} onChange={(e) => setUnmatchedBank(e.target.value)} />
+            <Input type="number" placeholder="Amount Received (MWK) *" value={unmatchedAmt} onChange={(e) => setUnmatchedAmt(e.target.value)} />
+            <Input placeholder="Sender Name / Narrative Notes" value={unmatchedNotes} onChange={(e) => setUnmatchedNotes(e.target.value)} />
+            <Button className="w-full" disabled={logUnmatchedTransfer.isPending} onClick={() => logUnmatchedTransfer.mutate()}>
+              Save Unmatched Transfer
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Match Unmatched Transfer to Order Modal */}
+      <Dialog open={!!matchReceipt} onOpenChange={(o) => !o && setMatchReceipt(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-heading">Match Unmatched Transfer to Order</DialogTitle>
+            <DialogDescription>
+              Ref: <strong>{matchReceipt?.bank_reference}</strong> · Amount: <strong>MWK {Number(matchReceipt?.amount_submitted || 0).toLocaleString()}</strong>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <Select value={matchOrderId} onValueChange={setMatchOrderId}>
+              <SelectTrigger><SelectValue placeholder="Select Wholesale Order..." /></SelectTrigger>
+              <SelectContent>
+                {wholesaleOrders
+                  .filter((o: any) => o.payment_status !== "paid" && o.status !== "cancelled")
+                  .map((o: any) => (
+                    <SelectItem key={o.id} value={o.id}>
+                      {o.order_reference} — {o.reseller_name || o.customer_name} (MWK {Number(o.total).toLocaleString()})
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+            <Button className="w-full" disabled={matchReceiptToOrder.isPending || !matchOrderId} onClick={() => matchReceiptToOrder.mutate()}>
+              Match &amp; Confirm Payment
             </Button>
           </div>
         </DialogContent>
