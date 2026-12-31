@@ -655,8 +655,40 @@ function ContentManager() {
 
   const typeIcon = (type: string) => {
     if (type === "video" || type === "ugc") return <Video className="w-4 h-4" />;
+    if (type === "ai_visual") return <Image className="w-4 h-4" />;
     if (type === "social_post") return <Share2 className="w-4 h-4" />;
     return <FileText className="w-4 h-4" />;
+  };
+
+  const isVideoItem = (item: Content | null | undefined): boolean => {
+    if (!item?.media_url) return false;
+    const cleanUrl = item.media_url.toLowerCase().split("?")[0];
+    return (
+      item.type === "ugc" ||
+      item.type === "video" ||
+      (item.metadata as any)?.is_ugc_video === true ||
+      /\.(mp4|webm|mov|ogg)$/i.test(cleanUrl)
+    );
+  };
+
+  const isImageItem = (item: Content | null | undefined): boolean => {
+    if (!item?.media_url) return false;
+    return !isVideoItem(item);
+  };
+
+  const formatTypeLabel = (type: string) => {
+    if (type === "ugc") return "UGC Video";
+    if (type === "ai_visual") return "AI Image";
+    return type.replace("_", " ");
+  };
+
+  const handleCopyBody = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: "Copied to clipboard" });
+    } catch {
+      toast({ title: "Could not copy", variant: "destructive" });
+    }
   };
 
   return (
@@ -703,9 +735,9 @@ function ContentManager() {
       </div>
 
       <div className="flex gap-2 flex-wrap">
-        {["all", "description", "social_post", "campaign", "ugc"].map(t => (
+        {["all", "description", "social_post", "campaign", "ai_visual", "ugc"].map(t => (
           <Button key={t} size="sm" variant={filter === t ? "default" : "outline"} onClick={() => setFilter(t)} className="text-xs capitalize">
-            {t === "all" ? "All" : t.replace("_", " ")}
+            {t === "all" ? "All" : formatTypeLabel(t)}
           </Button>
         ))}
       </div>
@@ -714,7 +746,7 @@ function ContentManager() {
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/50">
-              <TableHead className="w-10"></TableHead>
+              <TableHead className="w-16">Preview</TableHead>
               <TableHead>Title</TableHead>
               <TableHead>Type</TableHead>
               <TableHead>Status</TableHead>
@@ -728,34 +760,90 @@ function ContentManager() {
               <TableRow><TableCell colSpan={5} className="text-center py-12 text-muted-foreground font-body">
                 <Sparkles className="w-8 h-8 mx-auto mb-3 text-gold/60" />No content yet. Use the AI generator above.
               </TableCell></TableRow>
-            ) : paginatedContent.map(item => (
+            ) : paginatedContent.map(item => {
+              const isVid = isVideoItem(item);
+              const isImg = isImageItem(item);
+              return (
               <TableRow key={item.id} className="group">
-                <TableCell><div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">{typeIcon(item.type)}</div></TableCell>
                 <TableCell>
-                  <p className="font-heading text-sm font-semibold text-foreground truncate max-w-xs">{item.title || "Untitled"}</p>
-                  <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">{item.body?.slice(0, 80)}</p>
+                  <button
+                    type="button"
+                    onClick={() => setViewItem(item)}
+                    className="relative w-12 h-12 rounded-lg overflow-hidden bg-primary/10 border border-border/60 flex items-center justify-center shrink-0 hover:ring-2 hover:ring-primary/40 transition-all"
+                    title={isVid ? "Watch video" : isImg ? "View image" : "Read content"}
+                  >
+                    {isVid && item.media_url ? (
+                      <>
+                        <video
+                          src={item.media_url}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                          <Play className="w-4 h-4 text-white fill-white" />
+                        </span>
+                      </>
+                    ) : isImg && item.media_url ? (
+                      <img src={item.media_url} alt={item.title || "Content preview"} className="w-full h-full object-cover" />
+                    ) : (
+                      typeIcon(item.type)
+                    )}
+                  </button>
                 </TableCell>
-                <TableCell><Badge variant="secondary" className="text-xs capitalize">{item.type.replace("_", " ")}</Badge></TableCell>
+                <TableCell>
+                  <button type="button" onClick={() => setViewItem(item)} className="text-left group/title">
+                    <p className="font-heading text-sm font-semibold text-foreground truncate max-w-xs group-hover/title:text-primary transition-colors">{item.title || "Untitled"}</p>
+                    <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5">{item.body?.slice(0, 80) || (isVid ? "Click Watch to play generated video" : isImg ? "Click View to open generated image" : "")}</p>
+                  </button>
+                </TableCell>
+                <TableCell><Badge variant="secondary" className="text-xs capitalize">{formatTypeLabel(item.type)}</Badge></TableCell>
                 <TableCell>
                   <Badge variant="secondary" className={`text-xs ${item.status === "published" ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}`}>{item.status}</Badge>
                 </TableCell>
                 <TableCell className="text-right">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className="h-8 w-8"><MoreHorizontal className="w-4 h-4" /></Button></DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-36">
-                      <DropdownMenuItem onClick={() => setViewItem(item)}><Eye className="w-4 h-4 mr-2" /> View</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setEditItem(item)}><Pencil className="w-4 h-4 mr-2" /> Edit</DropdownMenuItem>
-                      {item.status !== "published" && (
-                        <DropdownMenuItem onClick={() => updateMutation.mutate({ id: item.id, status: "published" })} className="text-emerald-600 focus:text-emerald-600">
-                          <CheckCircle2 className="w-4 h-4 mr-2" /> Publish
-                        </DropdownMenuItem>
+                  <div className="inline-flex items-center gap-1 justify-end">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setViewItem(item)}
+                      className="h-8 gap-1.5 text-xs font-medium"
+                    >
+                      {isVid ? (
+                        <><Play className="w-3.5 h-3.5 text-primary" /> Watch</>
+                      ) : isImg ? (
+                        <><Eye className="w-3.5 h-3.5 text-primary" /> View</>
+                      ) : (
+                        <><FileText className="w-3.5 h-3.5 text-primary" /> Read</>
                       )}
-                      <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteItem(item)}><Trash2 className="w-4 h-4 mr-2" /> Delete</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className="h-8 w-8"><MoreHorizontal className="w-4 h-4" /></Button></DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-40">
+                        <DropdownMenuItem onClick={() => setViewItem(item)}>
+                          {isVid ? <Play className="w-4 h-4 mr-2" /> : <Eye className="w-4 h-4 mr-2" />}
+                          {isVid ? "Watch Video" : isImg ? "View Image" : "Read Text"}
+                        </DropdownMenuItem>
+                        {item.media_url && (
+                          <DropdownMenuItem onClick={() => window.open(item.media_url!, "_blank", "noopener,noreferrer")}>
+                            <Download className="w-4 h-4 mr-2" /> Download
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onClick={() => setEditItem(item)}><Pencil className="w-4 h-4 mr-2" /> Edit</DropdownMenuItem>
+                        {item.status !== "published" && (
+                          <DropdownMenuItem onClick={() => updateMutation.mutate({ id: item.id, status: "published" })} className="text-emerald-600 focus:text-emerald-600">
+                            <CheckCircle2 className="w-4 h-4 mr-2" /> Publish
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setDeleteItem(item)}><Trash2 className="w-4 h-4 mr-2" /> Delete</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </TableCell>
               </TableRow>
-            ))}
+              );
+            })}
           </TableBody>
         </Table>
       </div>
@@ -774,19 +862,80 @@ function ContentManager() {
       )}
 
       <Dialog open={!!viewItem} onOpenChange={v => !v && setViewItem(null)}>
-        <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
-          <DialogHeader><DialogTitle className="font-heading">{viewItem?.title}</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div className="flex gap-2">
-              <Badge variant="secondary" className="capitalize">{viewItem?.type.replace("_", " ")}</Badge>
-              <Badge variant="secondary">{viewItem?.status}</Badge>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader><DialogTitle className="font-heading">{viewItem?.title || "Untitled"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {viewItem && <Badge variant="secondary" className="capitalize">{formatTypeLabel(viewItem.type)}</Badge>}
+              {viewItem && <Badge variant="secondary" className={viewItem.status === "published" ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}>{viewItem.status}</Badge>}
+              {(viewItem?.metadata as any)?.variant_color && (
+                <Badge variant="outline" className="text-xs">Colour: {(viewItem?.metadata as any).variant_color}</Badge>
+              )}
+              {(viewItem?.metadata as any)?.product_name && (
+                <Badge variant="outline" className="text-xs">{(viewItem?.metadata as any).product_name}</Badge>
+              )}
             </div>
-            {viewItem?.media_url && (
-              <img src={viewItem.media_url} alt="" className="w-full rounded-lg" />
+            {isVideoItem(viewItem) && viewItem?.media_url && (
+              <div className="space-y-2">
+                <div className="rounded-xl overflow-hidden bg-black border border-border flex items-center justify-center">
+                  <video
+                    key={viewItem.id}
+                    src={viewItem.media_url}
+                    controls
+                    autoPlay
+                    playsInline
+                    className="w-full max-h-[60vh] object-contain"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5"
+                    onClick={() => window.open(viewItem.media_url!, "_blank", "noopener,noreferrer")}
+                  >
+                    <Download className="w-3.5 h-3.5" /> Open / Download Video
+                  </Button>
+                </div>
+              </div>
             )}
-            <div className="prose prose-sm max-w-none font-body prose-headings:font-heading prose-headings:text-foreground prose-p:text-foreground">
-              <ReactMarkdown>{viewItem?.body || ""}</ReactMarkdown>
-            </div>
+            {isImageItem(viewItem) && viewItem?.media_url && (
+              <div className="space-y-2">
+                <div className="rounded-xl overflow-hidden bg-muted/30 border border-border flex items-center justify-center">
+                  <img src={viewItem.media_url} alt={viewItem.title || "Content preview"} className="w-full max-h-[60vh] object-contain" />
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5"
+                    onClick={() => window.open(viewItem.media_url!, "_blank", "noopener,noreferrer")}
+                  >
+                    <Download className="w-3.5 h-3.5" /> Open / Download Image
+                  </Button>
+                </div>
+              </div>
+            )}
+            {viewItem?.body && (
+              <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                    {isVideoItem(viewItem) ? "Script / Caption" : "Content Text"}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 text-xs gap-1"
+                    onClick={() => handleCopyBody(viewItem.body || "")}
+                  >
+                    <FileText className="w-3 h-3" /> Copy Text
+                  </Button>
+                </div>
+                <div className="prose prose-sm max-w-none font-body prose-headings:font-heading prose-headings:text-foreground prose-p:text-foreground">
+                  <ReactMarkdown>{viewItem.body}</ReactMarkdown>
+                </div>
+              </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>
@@ -867,14 +1016,16 @@ function buildProductVariationFallbacks(prod: any): any[] {
   const rawColors = extractProductColors(prod);
 
   if (urls.length > 1) {
-    return urls.map((url, idx) => ({
+    const limit = rawColors.length > 0 ? Math.min(urls.length, rawColors.length) : urls.length;
+    return urls.slice(0, limit).map((url, idx) => ({
       url,
       details: {
         variationId: idx + 1,
-        primaryColor: rawColors[idx] || `Photo ${idx + 1}`,
+        primaryColor: rawColors[idx] || `Uploaded Photo ${idx + 1}`,
         garmentType: prod.category || "Product",
-        name: `${rawColors[idx] || `Photo ${idx + 1}`} ${prod.category || "Product"}`.trim(),
+        name: `${rawColors[idx] || `Uploaded Photo ${idx + 1}`} ${prod.category || "Product"}`.trim(),
         hasPhotoProof: true,
+        isFallback: true,
       },
     }));
   }
@@ -1048,8 +1199,6 @@ function UGCStudio() {
           musicStyle: scriptMusicStyle,
           contentGoal: scriptContentGoal,
           performanceMode,
-          trendDirection: trendDirection.trim(),
-          customMotionPrompt: customMotionPrompt.trim(),
         },
       });
       if (error) throw error;
@@ -1058,10 +1207,6 @@ function UGCStudio() {
       if (data?.scriptData) {
         setScriptData(data.scriptData);
         const sd = data.scriptData;
-        const generatedMotion = sd.masterMotionPrompt || sd.scenes?.[0]?.wanxMotionPrompt || "";
-        if (generatedMotion) {
-          setCustomMotionPrompt((prev) => prev.trim() || generatedMotion);
-        }
         const lines = [`## ${sd.title || "UGC Script"}`, "", `**Hook:** ${sd.hook || ""}`, ""];
         
         sd.scenes?.forEach((s: any, i: number) => {
@@ -1080,7 +1225,7 @@ function UGCStudio() {
         if (sd.cta) lines.push(`**CTA:** ${sd.cta}`);
         if (sd.hashtags?.length) lines.push(`\n${sd.hashtags.map((h: string) => `#${h}`).join(" ")}`);
         setScript(lines.join("\n"));
-        toast({ title: performanceMode === "trend_action_only" ? "Trend action brief generated!" : "Script & direction generated!" });
+        toast({ title: "Script generated!" });
       } else if (data?.rawContent) {
         setScript(data.rawContent);
         toast({ title: "Script generated!" });
@@ -1873,34 +2018,34 @@ function UGCStudio() {
                   <div className="flex flex-wrap gap-1.5">
                     {[
                       {
-                        label: "Transition Snap",
-                        action: "Trend transition: hand covers lens briefly, snap reveal into full outfit with a confident smile and slight side step.",
-                        motion: "hand transition snap reveal confident pose",
+                        label: "Subtle Smile & Turn",
+                        action: "Calm, natural eye contact with a warm subtle smile, gentle slight turn of the torso (~30 degrees) to show silhouette and drape, returning smoothly to center.",
+                        motion: "calm subtle smile gentle slight torso turn natural human movement",
                       },
                       {
-                        label: "360° Fit Check",
-                        action: "Slow 360-degree fit-check spin showing front silhouette, back detail, and smooth fabric drape, ending face-on.",
-                        motion: "smooth 360 fit-check turn showcasing garment",
+                        label: "Calm 3/4 Fit Check",
+                        action: "Relaxed standing posture shifting weight gently from one foot to the other, turning smoothly to a three-quarter angle so front and side tailoring stay crisp.",
+                        motion: "relaxed standing posture gentle weight shift smooth three-quarter turn",
                       },
                       {
-                        label: "Beat-Sync Groove",
-                        action: "Upbeat TikTok beat-sync shoulder groove and subtle rhythmic step-touch matching Afrobeats/Amapiano rhythm while keeping outfit fully visible.",
-                        motion: "rhythmic upbeat beat-sync fashion groove pose",
+                        label: "Soft Beat Sway",
+                        action: "Subtle, grounded head nod and gentle relaxed shoulder sway to the rhythm while arms stay naturally at sides or lightly near waist — never fast or exaggerated.",
+                        motion: "subtle grounded gentle sway relaxed natural posture soft rhythm",
                       },
                       {
-                        label: "Mirror GRWM",
-                        action: "Casual mirror fit-check pose, smoothing collar/waist lightly, playful head tilt and confident step back.",
-                        motion: "casual mirror fit-check smooth garment pose",
+                        label: "Natural Collar Adjust",
+                        action: "Slow natural hand movement lightly smoothing the collar or waist of the garment once, lowering hand calmly back to the side with steady posture.",
+                        motion: "gentle natural garment smooth calm posture steady hands",
                       },
                       {
-                        label: "Slow-Mo Runway",
-                        action: "Slow-motion editorial catwalk walk toward camera, over-shoulder glance, sharp pause highlighting the outfit.",
-                        motion: "slow-mo catwalk stride over-shoulder glance",
+                        label: "Steady Slow Walk",
+                        action: "Two slow, realistic steps forward on steady footing with relaxed shoulders and natural arm swing, pausing smoothly for a clean editorial frame.",
+                        motion: "two slow steady natural steps forward calm pause editorial",
                       },
                       {
-                        label: "Fabric Zoom",
-                        action: "Step closer to camera gently holding fabric edge/hem to highlight texture, drape, and tailoring details.",
-                        motion: "gentle close-up showcase of garment texture",
+                        label: "Gentle Fabric Showcase",
+                        action: "Slow, minimal movement slightly angling the skirt or fabric edge to reveal drape and texture cleanly while maintaining realistic hand anatomy and steady lighting.",
+                        motion: "gentle slight fabric angle showcase slow calm realistic motion",
                       },
                     ].map((preset) => (
                       <button
@@ -1918,7 +2063,7 @@ function UGCStudio() {
                   </div>
 
                   <Textarea
-                    placeholder="Tell the model what to do (e.g. a new TikTok trend, transition snap, beat-sync groove, walk, pose, camera move)..."
+                    placeholder="Describe natural, realistic movement for the model (e.g. calm walk, soft smile, subtle rhythm sway — avoid jerky or extreme moves for crisp human quality)..."
                     value={trendDirection}
                     onChange={(e) => setTrendDirection(e.target.value)}
                     className="min-h-[72px] font-body text-xs bg-background"
@@ -1929,7 +2074,7 @@ function UGCStudio() {
                       Motion Prompt Sent to Video Engine (editable)
                     </label>
                     <Input
-                      placeholder="e.g. rhythmic upbeat transition snap showing full outfit"
+                      placeholder="e.g. gentle calm sway and natural slight turn showing outfit"
                       value={customMotionPrompt}
                       onChange={(e) => setCustomMotionPrompt(e.target.value)}
                       className="h-8 text-[11px] font-mono bg-background"
@@ -1939,9 +2084,7 @@ function UGCStudio() {
 
                 <Button onClick={generateScript} disabled={generatingScript || !selectedProd} className="w-full gap-2 font-semibold">
                   {generatingScript ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                  {performanceMode === "trend_action_only"
-                    ? "Generate Trend Choreography Brief"
-                    : "Generate Viral Marketing Script & Action"}
+                  Generate Viral Marketing Script
                 </Button>
 
                 <Textarea

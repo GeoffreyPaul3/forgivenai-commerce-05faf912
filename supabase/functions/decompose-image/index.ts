@@ -92,12 +92,12 @@ serve(async (req) => {
     );
 
     const hashData = new TextEncoder().encode(
-      `v4_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
+      `v5_${productId || 'no-id'}_${allImageUrls.join('|')}_${declaredColors.join(',')}`
     );
     const hashBuffer = await crypto.subtle.digest("SHA-256", hashData);
-    const cacheKey = "decompose_v4_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const cacheKey = "decompose_v5_" + Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
 
-    console.log(`[decompose-image] Starting v4 for ${allImageUrls.length} image(s), declaredColors=${JSON.stringify(declaredColors)}. Cache key: ${cacheKey}`);
+    console.log(`[decompose-image] Starting v5 for ${allImageUrls.length} image(s), declaredColors=${JSON.stringify(declaredColors)}. Cache key: ${cacheKey}`);
 
     if (!forceRegenerate) {
       const { data: cached } = await supabase.from("ugc_cache").select("metadata").eq("cache_key", cacheKey).maybeSingle();
@@ -256,6 +256,9 @@ Return ONLY valid JSON (no markdown, no explanation):
             confidence: 88,
             view: "Front",
             sourceImageIndex: imgIdx,
+            sourceImageItemCount: 1,
+            isVisionFallback: true,
+            hasPhotoProof: true,
           }
         });
         continue;
@@ -399,6 +402,7 @@ Return ONLY valid JSON (no markdown, no explanation):
             confidence: Number(item.confidence) || 94,
             view: "Front",
             sourceImageIndex: imgIdx,
+            sourceImageItemCount: 1,
             hasPhotoProof: true,
           }
         });
@@ -473,6 +477,8 @@ Return ONLY valid JSON (no markdown, no explanation):
               confidence: Number(itemMeta.confidence) || 94,
               view: "Front",
               sourceImageIndex: imgIdx,
+              sourceImageItemCount: sweptItems.length,
+              isCroppedFromGroup: sweptItems.length > 1,
               hasPhotoProof: true,
               section,
             }
@@ -495,26 +501,54 @@ Return ONLY valid JSON (no markdown, no explanation):
               confidence: Number(itemMeta.confidence) || 90,
               view: "Front",
               sourceImageIndex: imgIdx,
+              sourceImageItemCount: effectiveItems.length,
+              hasPhotoProof: true,
             }
           });
         }
       }
     }
 
-    // Deduplicate identical (color + same URL) entries (e.g. front + back uploaded separately for the same colour)
-    const dedupedVariants: any[] = [];
-    const seenColorKey = new Set<string>();
+    // Smart Deduplication:
+    // 1. Prefer clean SOLO photos (sourceImageItemCount === 1) over crops or multi-garment group shots.
+    // 2. If a product has both a group photo (e.g. 2 dresses side-by-side) AND solo photos for those colours,
+    //    keep ONLY the clean solo shot per unique colour so a 2-dress product shows 2 cards, never 3!
+    const dedupedByColor = new Map<string, any>();
+    const uncoloredVariants: any[] = [];
     for (const v of variants) {
       const cKey = canonicalColorKey(v.details?.primaryColor || "");
-      const compositeKey = cKey ? `${cKey}` : `${v.url}`;
-      if (allImageUrls.length > 1 && cKey && seenColorKey.has(compositeKey)) {
-        // Keep distinct photos only if total declared colors is <= existing count? Wait: if 5 photos depict 2 colours,
-        // deduplicating duplicate photos of the exact same colour keeps generation focused on the true colour variants.
-        console.log(`[decompose-image] Deduplicating extra angle for colour "${v.details?.primaryColor}" (${v.url})`);
+      const isSolo = (Number(v.details?.sourceImageItemCount) || 1) === 1 && !v.details?.isCroppedFromGroup;
+      if (!cKey) {
+        uncoloredVariants.push(v);
         continue;
       }
-      if (cKey) seenColorKey.add(compositeKey);
-      dedupedVariants.push(v);
+      if (!dedupedByColor.has(cKey)) {
+        dedupedByColor.set(cKey, v);
+      } else {
+        const existing = dedupedByColor.get(cKey)!;
+        const existingIsSolo = (Number(existing.details?.sourceImageItemCount) || 1) === 1 && !existing.details?.isCroppedFromGroup;
+        if (isSolo && !existingIsSolo) {
+          console.log(`[decompose-image] Replacing group crop with cleaner solo shot for colour "${v.details?.primaryColor}"`);
+          dedupedByColor.set(cKey, v);
+        } else {
+          console.log(`[decompose-image] Deduplicating extra photo/angle for colour "${v.details?.primaryColor}"`);
+        }
+      }
+    }
+    let dedupedVariants: any[] = [
+      ...Array.from(dedupedByColor.values()),
+      ...uncoloredVariants,
+    ];
+    // Drop any multi-colour label (e.g. "Green and Pink") when individual solo colours already exist
+    if (dedupedVariants.length > 1) {
+      const singleKeys = Array.from(dedupedByColor.keys()).filter((k) => !/\b(and|with)\b|[,/|&]/.test(k));
+      dedupedVariants = dedupedVariants.filter((v) => {
+        const rawLabel = String(v.details?.primaryColor || "").toLowerCase();
+        const isMultiLabel = /\b(and|with)\b|[,/|&]/.test(rawLabel);
+        if (!isMultiLabel) return true;
+        const matchedSingles = singleKeys.filter((sk) => rawLabel.includes(sk));
+        return matchedSingles.length < 2;
+      });
     }
 
     let finalVariants = dedupedVariants.length > 0 ? dedupedVariants : [{

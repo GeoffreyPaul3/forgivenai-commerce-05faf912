@@ -229,8 +229,9 @@ function FinancialPoliciesPanel() {
 }
 
 const SettingsPage = () => {
-
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") || "general";
   const [crawlUrl, setCrawlUrl] = useState("https://www.forgivenshoppingcentre.com/");
   const [crawling, setCrawling] = useState(false);
   const [syncLogs, setSyncLogs] = useState<any[]>([]);
@@ -483,9 +484,6 @@ const SettingsPage = () => {
       </div>
     );
   }
-
-  const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") || "general";
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">

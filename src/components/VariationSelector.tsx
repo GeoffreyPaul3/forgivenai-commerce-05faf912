@@ -56,8 +56,10 @@ function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
   const declaredColors = extractProductColors(product);
   const category = product?.category || "Product";
   if (allImageUrls.length > 1) {
-    return allImageUrls.map((url, idx) => {
-      const color = declaredColors[idx] || `Photo ${idx + 1}`;
+    // Only pair declared colours with photos — never invent fake "Photo 3" colour cards when scan fails
+    const limit = declaredColors.length > 0 ? Math.min(allImageUrls.length, declaredColors.length) : allImageUrls.length;
+    return allImageUrls.slice(0, limit).map((url, idx) => {
+      const color = declaredColors[idx] || `Uploaded Photo ${idx + 1}`;
       return {
         url,
         details: {
@@ -68,6 +70,7 @@ function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
           confidence: 88,
           view: "Front",
           hasPhotoProof: true,
+          isFallback: true,
         },
       };
     });
@@ -85,6 +88,7 @@ function buildFallbackVariations(product: any, allImageUrls: string[]): any[] {
         confidence: 95,
         view: "Front",
         hasPhotoProof: true,
+        isFallback: true,
       },
     }];
   }
@@ -104,6 +108,7 @@ export function VariationSelector({
 }) {
   const [variations, setVariations] = useState<any[]>([]);
   const [unpicturedColors, setUnpicturedColors] = useState<string[]>([]);
+  const [usedFallback, setUsedFallback] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [rescanNonce, setRescanNonce] = useState(0);
@@ -116,6 +121,7 @@ export function VariationSelector({
   useEffect(() => {
     setVariations([]);
     setUnpicturedColors([]);
+    setUsedFallback(false);
     setSelectedIds(new Set());
     onVariationsChange([]);
 
@@ -164,6 +170,7 @@ export function VariationSelector({
           const allIds = new Set<number>(finalList.map((_: any, i: number) => i));
           setVariations(finalList);
           setUnpicturedColors(reportedMissing);
+          setUsedFallback(!Array.isArray(data?.variants) || data.variants.length === 0);
           setSelectedIds(allIds);
           onVariationsChange(finalList);
         }
@@ -173,6 +180,7 @@ export function VariationSelector({
           const fallback = buildFallbackVariations(product, allImageUrls);
           const allIds = new Set<number>(fallback.map((_: any, i: number) => i));
           setVariations(fallback);
+          setUsedFallback(true);
           setUnpicturedColors(
             allImageUrls.length === 1 && declaredColors.length > 1 ? declaredColors.slice(1) : []
           );
@@ -271,9 +279,11 @@ export function VariationSelector({
       </div>
 
       <p className="text-xs text-muted-foreground font-body">
-        {variations.length > 1
-          ? `Detected ${variations.length} real photographed colour variations. Only visually verified colours are shown:`
-          : "Primary photographed colour variation ready:"}
+        {usedFallback
+          ? "Vision colour scan temporarily fell back to uploaded photos. Click Re-scan to verify exact colours:"
+          : variations.length > 1
+            ? `Detected ${variations.length} real photographed colour variations. Only visually verified colours are shown:`
+            : "Primary photographed colour variation ready:"}
       </p>
 
       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">

@@ -3867,11 +3867,13 @@ Deno.serve(async (req) => {
         const isSilentTrend = body.performanceMode === "trend_action_only";
         const motionDirective = customMotion
           ? customMotion
-          : `A ${avatarEthnicity || "African"} ${avatarGender || "model"} professional fashion model walking forward in a smooth catwalk stride, gently turning to showcase ${productName}, ending with a natural editorial pose.`;
+          : `A ${avatarEthnicity || "African"} ${avatarGender || "model"} model taking two calm, natural steps forward with a subtle warm smile and slight gentle turn to showcase ${productName}, relaxed steady posture.`;
         const speechDirective = isSilentTrend
-          ? "The model performs silently to music with natural facial expression (no speaking or lip movement required)."
+          ? "The model performs silently with a relaxed, natural expression (no speaking or lip movement required)."
           : "";
-        const videoPrompt = `Professional fashion showcase video. Model: ${avatarEthnicity || "African"} ${avatarGender || "model"}. Outfit: ${productName} (${productDescription || productName}) — preserve exact garment design, colour, cut, and details with zero alteration. Perform this exact action/trend choreography: ${motionDirective}. ${speechDirective} Smooth, realistic camera movement, high fashion editorial lighting.`.replace(/\s+/g, " ").trim();
+        const realismGuard =
+          "REAL HUMAN ANATOMY & QUALITY MANDATE: Slow, smooth, natural, unexaggerated human movement only with realistic weight transfer, balanced blinking, and calm micro-expressions. Anatomically accurate face, eyes, neck, arms, legs, and hands with exactly five natural fingers on each hand. Keep full body visible and stable inside frame. Zero jerky motion, zero fast spinning, zero hands covering the face or camera lens, zero deformed/extra/missing fingers or limbs, zero morphing faces, zero flickering or altering the garment.";
+        const videoPrompt = `Photorealistic real-human fashion video. Model: ${avatarEthnicity || "African"} ${avatarGender || "model"}. Outfit: ${productName} (${productDescription || productName}) — keep exact garment design, colour, cut, fabric, and details 100% locked. Directed movement: ${motionDirective}. ${speechDirective} ${realismGuard} Steady natural camera framing, soft editorial lighting, authentic filmic skin texture.`.replace(/\s+/g, " ").trim();
 
         const submitted = await submitVideoJobAsync(
           { falKey: FAL_KEY, qwenKey: QWEN_API_KEY },

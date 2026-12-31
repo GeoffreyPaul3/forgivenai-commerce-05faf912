@@ -242,20 +242,24 @@ async function callVisionAI(
   mediaType: string,
   productList: string,
   history: any[],
-  customerCaption = ""
+  customerCaption = "",
+  preferredLanguage: "chichewa" | "english" = "english"
 ): Promise<string> {
   const cleanMime = mediaType.split(";")[0].trim().toLowerCase() || "image/jpeg";
   const cleanHistory = history.filter((m) => typeof m?.content === "string" && m.content.trim().length > 0);
   const captionNote = customerCaption.trim()
     ? `\nThe customer also wrote: "${customerCaption.trim()}"`
     : "";
+  const langInstruction = preferredLanguage === "chichewa"
+    ? "\nLANGUAGE REQUIREMENT: Respond in warm, natural, respectful Malawian Chichewa (keeping exact catalogue product names, {{Product Name}} tags, MWK prices, and sizes in their original form so our system matches them cleanly)."
+    : "\nLANGUAGE REQUIREMENT: Reply in the same language the customer uses (natural Malawian Chichewa if they wrote in Chichewa, English if they wrote in English).";
 
   const { text } = await callQwenWithFallback(
     apiKey,
     [
       {
         role: "system",
-        content: "You are a sharp visual product recognition and sales assistant for Forgiven Shopping Centre, Malawi's premium fashion & lifestyle brand. Carefully inspect customer photos and match them accurately to our active catalogue. Always quote prices in MWK and never invent products or prices that are not in the catalogue.",
+        content: `You are a sharp visual product recognition and bilingual (English & Chichewa) sales assistant for Forgiven Shopping Centre, Malawi's premium fashion & lifestyle brand. Carefully inspect customer photos and match them accurately to our active catalogue. Always quote prices in MWK and never invent products or prices that are not in the catalogue.${langInstruction}`,
       },
       ...cleanHistory.slice(-10),
       {
@@ -620,7 +624,36 @@ const NAME_STOP_WORDS = new Set([
   "wondering", "waiting", "happy", "sorry", "glad", "only", "also", "very", "new", "busy",
   "in", "at", "on", "about", "with", "for", "the", "my", "your", "this", "that", "near",
   "interested", "shopping", "searching", "want", "need", "have", "get", "know", "ask",
+  // Chichewa common words (never capture as customer names)
+  "muli", "bwanji", "ndili", "bwino", "zikomo", "chonde", "moni", "ndikufuna", "kugula",
+  "mtengo", "nsapato", "diresi", "malaya", "inde", "ayi", "ndavomera", "chabwino",
+  "tumizani", "chichewa", "kodi", "kuno", "ndi", "ndine", "dzina", "langa", "lankhulani",
+  "malipiro", "ndalama", "kwacha", "thumba", "zovala", "chikwama", "uku", "apa", "pangono",
 ]);
+
+function detectPreferredLanguage(
+  message: string,
+  recentMessages?: Array<{ role?: string; content?: string }>
+): "chichewa" | "english" {
+  const chichewaRx = /\b(muli\s+bwanji|ndili\s+bwino|moni|zikomo|chonde|ndikufuna|kugula|mtengo|bwanji|chichewa|lankhulani|kodi|nsapato|diresi|malaya|zovala|chikwama|dzina\s+langa|ndine|inde|ayi|ndavomera|chabwino|tumizani(?:nso)?|malipiro|ndalama|mulipo|tilipo|mwakhala|tikutumizira|ndingapeze|muli\s+ndi|ngati|bweretsani|katundu|makasitomala|kuchokera)\b/i;
+  const englishOnlyRequestRx = /\b(speak\s+english|in\s+english|english\s+please|use\s+english)\b/i;
+  const chichewaRequestRx = /\b(speak\s+chichewa|in\s+chichewa|mu\s+chichewa|chichewa\s+please|use\s+chichewa|mchichewa)\b/i;
+
+  const current = (message || "").trim();
+  if (englishOnlyRequestRx.test(current)) return "english";
+  if (chichewaRequestRx.test(current) || chichewaRx.test(current)) return "chichewa";
+
+  // Sticky check: honor customer's language from recent turns (last 4 customer messages)
+  const customerHistory = Array.isArray(recentMessages)
+    ? recentMessages.filter((m) => m.role === "customer" || m.role === "user").slice(-4).reverse()
+    : [];
+  for (const turn of customerHistory) {
+    const t = String(turn?.content || "");
+    if (englishOnlyRequestRx.test(t)) return "english";
+    if (chichewaRequestRx.test(t) || chichewaRx.test(t)) return "chichewa";
+  }
+  return "english";
+}
 
 function normalizeExtractedName(raw: string): string | null {
   const cleaned = raw
@@ -661,11 +694,11 @@ function extractExplicitCustomerName(
   const text = (message || "").trim();
   if (!text) return null;
 
-  // 1. Explicit self-introduction phrases across single or multi-line messages
+  // 1. Explicit self-introduction phrases (English & Chichewa)
   const introPatterns = [
-    /(?:^|\n|[.!?,]\s*)(?:my name is|my name's|name is|this is|call me)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})/i,
-    /(?:^|\n)\s*(?:full\s*name|customer\s*name|name)\s*[:=-]\s*([^\n,;+0-9]{2,50})/i,
-    /^\s*(?:(?:hi|hello|hey|greetings)[,!.\s]+)?(?:i am|i'm)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})\s*[.!]?\s*$/i,
+    /(?:^|\n|[.!?,]\s*)(?:my name is|my name's|name is|this is|call me|dzina langa ndi|ndine)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})/i,
+    /(?:^|\n)\s*(?:full\s*name|customer\s*name|name|dzina)\s*[:=-]\s*([^\n,;+0-9]{2,50})/i,
+    /^\s*(?:(?:hi|hello|hey|greetings|moni)[,!.\s]+)?(?:i am|i'm|ndine)\s+([A-Za-z][A-Za-z'-]+(?:\s+[A-Za-z][A-Za-z'-]+){0,2})\s*[.!]?\s*$/i,
     /^\s*([A-Za-z][A-Za-z'-]+)\s+here[.!]?\s*$/i,
   ];
   for (const rx of introPatterns) {
@@ -680,7 +713,7 @@ function extractExplicitCustomerName(
   const lastAi = Array.isArray(recentMessages)
     ? [...recentMessages].reverse().find((m) => m.role === "ai" || m.role === "assistant")?.content || ""
     : "";
-  const aiAskedForName = /\b(?:your\s+full\s+name|your\s+name|what(?:'s| is)\s+your\s+name|may\s+i\s+(?:have|know)\s+your\s+name|share\s+your\s+(?:full\s+)?name|1\.\s*(?:👤\s*)?(?:your\s+)?(?:full\s+)?name)\b/i.test(lastAi);
+  const aiAskedForName = /\b(?:your\s+full\s+name|your\s+name|what(?:'s| is)\s+your\s+name|may\s+i\s+(?:have|know)\s+your\s+name|share\s+your\s+(?:full\s+)?name|dzina\s+lanu|dzina\s+anu|1\.\s*(?:👤\s*)?(?:your\s+)?(?:full\s+)?name)\b/i.test(lastAi);
 
   if (aiAskedForName) {
     const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -1122,6 +1155,7 @@ serve(async (req) => {
           role: m.role === "customer" ? "user" : "assistant",
           content: m.content,
         }));
+      const preferredLanguage = detectPreferredLanguage(body, priorMsgsAsc);
 
       // ── Screenshot / Image Vision Intercept ──
       // When a customer sends a photo (e.g. a screenshot from our Instagram/Facebook/TikTok),
@@ -1133,14 +1167,14 @@ serve(async (req) => {
 
         if (visionApiKey && incomingMediaUrl) {
           try {
-            console.log(`[Vision] Image received from ${customerPhone}. Type: ${incomingMediaType}, Caption: "${body}"`);
+            console.log(`[Vision] Image received from ${customerPhone}. Type: ${incomingMediaType}, Lang: ${preferredLanguage}, Caption: "${body}"`);
             const { base64: imageBase64, mediaType: resolvedMime } = await fetchTwilioMedia(
               incomingMediaUrl,
               TWILIO_ACCOUNT_SID,
               TWILIO_AUTH_TOKEN,
               incomingMediaType
             );
-            const visionReply = await callVisionAI(visionApiKey, imageBase64, resolvedMime, productList, history, body);
+            const visionReply = await callVisionAI(visionApiKey, imageBase64, resolvedMime, productList, history, body, preferredLanguage);
             await sendAIResponseWithMedia(visionReply, TEMPLATES.GENERAL_RESPONSE);
             console.log(`[Vision] ✅ Vision reply sent to ${customerPhone}`);
             handledByVision = true;
@@ -1152,7 +1186,9 @@ serve(async (req) => {
         }
 
         if (!handledByVision) {
-          const fallback = "I received your image but had trouble reading it. Could you describe what you're looking for? 😊";
+          const fallback = preferredLanguage === "chichewa"
+            ? "Ndalilandira chithunzi chanu koma sindinathe kuchiwona bwino. Chonde ndifotokozereni chimene mukufuna? 😊"
+            : "I received your image but had trouble reading it. Could you describe what you're looking for? 😊";
           await sendWhatsApp(from, fallback, undefined, TEMPLATES.GENERAL_RESPONSE);
           await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: fallback });
         }
@@ -1163,7 +1199,7 @@ serve(async (req) => {
       // ── Payment Link Resend Intercept ──
       // If the customer explicitly asks to resend the payment link while an unpaid order/pending_order exists,
       // generate & send the real gateway link instead of letting the AI hallucinate a resend message.
-      const wantsLinkResend = /\b(?:resend|re-send|send)\b.*\b(?:link|payment)\b|\bpayment link again\b/i.test(body.trim());
+      const wantsLinkResend = /\b(?:resend|re-send|send)\b.*\b(?:link|payment)\b|\bpayment link again\b|\btumizani(?:nso)?\s+link\b|\blink\s+ya\s+malipiro\b/i.test(body.trim());
       if (wantsLinkResend) {
         let resendTargetOrder: any = null;
         if (convo.pending_order?.order_id) {
@@ -1215,7 +1251,9 @@ serve(async (req) => {
           if (payData.success && payData.checkout_url) {
             await supabase.from("conversations").update({ pending_order: null }).eq("id", convo.id);
             const firstNameGreeting = custName !== "Valued Customer" ? `, ${custName.split(" ")[0]}` : "";
-            const linkMsg = `Here is your secure payment link${firstNameGreeting}! 💳\n\n${payData.checkout_url}\n\nYou can pay safely via Airtel Money, TNM Mpamba, or Bank Card for your *${itemName}* (MWK ${Number(resendTargetOrder.total || 0).toLocaleString()}). 🚀`;
+            const linkMsg = preferredLanguage === "chichewa"
+              ? `Iyi ndi link yanu yotetezeka yolipirira${firstNameGreeting}! 💳\n\n${payData.checkout_url}\n\nMutha kulipira motetezeka pogwiritsa ntchito Airtel Money, TNM Mpamba, kapena Bank Card pa *${itemName}* (MWK ${Number(resendTargetOrder.total || 0).toLocaleString()}). Zikomo! 🚀`
+              : `Here is your secure payment link${firstNameGreeting}! 💳\n\n${payData.checkout_url}\n\nYou can pay safely via Airtel Money, TNM Mpamba, or Bank Card for your *${itemName}* (MWK ${Number(resendTargetOrder.total || 0).toLocaleString()}). 🚀`;
             await sendWhatsApp(from, linkMsg, undefined, TEMPLATES.ORDER_CONFIRMATION);
             await supabase.from("messages").insert({ conversation_id: convo.id, role: "ai", content: `Payment link resent: ${payData.checkout_url}` });
             return new Response("<Response></Response>", { headers: { ...corsHeaders, "Content-Type": "text/xml" } });
@@ -1223,10 +1261,10 @@ serve(async (req) => {
         }
       }
 
-      // ── YES Confirmation Intercept ──
+      // ── YES Confirmation Intercept (English & Chichewa) ──
       // If the customer is confirming an order, bypass the AI entirely.
       // Parse the order directly from the last bot summary message or use the saved pending_order.
-      const isConfirmation = /^\s*(yes|yeah|yep|yup|sure|confirm|ok|okay|y)\s*[.!]?\s*$/i.test(body.trim());
+      const isConfirmation = /^\s*(yes|yeah|yep|yup|sure|confirm|ok|okay|y|inde|ndavomera|chabwino|eeya|ee)\s*[.!]?\s*$/i.test(body.trim());
 
       if (isConfirmation) {
         console.log(`[DEBUG] YES confirmation detected from ${customerPhone}`);
@@ -1482,6 +1520,21 @@ STYLE RULES:
 - Use emojis naturally to feel warm but premium.
 - Keep responses concise and natural for WhatsApp.
 - Always mention prices in MWK.
+
+🌍 BILINGUAL LANGUAGE & CHICHEWA TRANSLATION (MANDATORY):
+- Detected customer language: ${preferredLanguage === "chichewa" ? "CHICHEWA" : "ENGLISH (switch immediately to Chichewa if customer writes or asks in Chichewa!)"}
+- If the customer writes in Chichewa, mixes Chichewa & English, or asks to speak in Chichewa, reply fluently in natural, polite, respectful Malawian Chichewa (using respectful "inu/mukufuna/mungalipire/zikomo" phrasing — e.g. "Moni! Takulandirani ku Forgiven Shopping Centre...").
+- If the customer asks you to translate a message, product description, or order summary between English and Chichewa, translate it accurately and naturally right away.
+- Keep official English product names (and {{Exact Product Name}} image tags!), MWK prices, cities (Lilongwe, Blantyre, Zomba, Mzuzu), sizes, and machine-readable JSON keys (*Name:*, *Product:*, *Total:*, ###CUSTOMER_INFO###, ###PENDING_ORDER###, ###ORDER_JSON###) exact so our automated ordering & image pipeline always works cleanly.
+- Common Chichewa terms to handle smoothly:
+  • "Muli bwanji?" → Greeting
+  • "Mtengo wake bwanji?" → Asking price
+  • "Zilipo / muli ndi...?" → Checking availability
+  • "Ndikufuna kugula / kuoda" → Intent to buy/order
+  • "Tumizani zithunzi" → Send photos (use {{Exact Product Name}}!)
+  • "Ndine ... / Dzina langa ndi ..." → Customer name (save via ###CUSTOMER_INFO###!)
+  • "Inde / Ndavomera / Chabwino" → Confirmation ("YES")
+  • "Tumizaninso link" → Resend payment link
 
 CUSTOMER CONTEXT (Current Date: ${currentDateIso}):
 ${orderHistorySummary}
@@ -1870,9 +1923,12 @@ ${productList}`;
 
         if (payData.success && payData.checkout_url) {
           await supabase.from("conversations").update({ pending_order: null, agent_id: null }).eq("id", convo.id);
+          const payMsg = preferredLanguage === "chichewa"
+            ? `💳 Iyi ndi link yanu yotetezeka yolipirira:\n${payData.checkout_url}\n\nMutha kulipira pogwiritsa ntchito Airtel Money, TNM Mpamba, kapena Bank Card. Tikayamba kukonza oda yanu nthawi yomweyo malipiro akangovomerezedwa! ✨`
+            : `💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, TNM Mpamba, or Card. We'll start processing your order as soon as payment is confirmed! ✨`;
           await sendWhatsApp(
             from,
-            `💳 Here is your secure payment link:\n${payData.checkout_url}\n\nYou can pay via Airtel Money, TNM Mpamba, or Card. We'll start processing your order as soon as payment is confirmed! ✨`,
+            payMsg,
             undefined,
             TEMPLATES.ORDER_CONFIRMATION
           );
@@ -1884,9 +1940,12 @@ ${productList}`;
           }).eq("id", convo.id);
           const errDetail = payData.error || payData.raw || JSON.stringify(payData);
           console.error(`❌ ${activeProvider} did not return checkout_url:`, errDetail);
+          const failMsg = preferredLanguage === "chichewa"
+            ? `⚠️ Pakhalapo vuto laling'ono popanga link yanu yolipirira. Gulu lathu ladziwitsidwa ndipo likutumizirani posachedwa. Pepani chifukwa chokusokonezani! 🙏`
+            : `⚠️ We had a brief issue generating your payment link. Our support team has been notified and will send it to you within a few minutes. Sorry for the inconvenience! 🙏`;
           await sendWhatsApp(
             from,
-            `⚠️ We had a brief issue generating your payment link. Our support team has been notified and will send it to you within a few minutes. Sorry for the inconvenience! 🙏`,
+            failMsg,
             undefined,
             TEMPLATES.SUPPORT_FOLLOWUP
           );
