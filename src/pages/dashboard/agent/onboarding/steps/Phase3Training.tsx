@@ -22,6 +22,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { OnboardingState } from "../hooks/useOnboardingState";
+import { AcademyLessonPlayer } from "../components/AcademyLessonPlayer";
 
 interface Phase3TrainingProps {
   state: OnboardingState;
@@ -40,6 +41,7 @@ interface LessonModule {
   summary: string;
   keyPoints: string[];
   example?: string;
+  videoUrl?: string;
   checkQuestion: {
     question: string;
     options: string[];
@@ -240,6 +242,7 @@ const MODULES = ACADEMY_MODULES;
 
 export default function Phase3Training({ state, update, onNext, onBack, addXp }: Phase3TrainingProps) {
   const [activeModId, setActiveModId] = useState<string | null>(null);
+  const [watchedModIds, setWatchedModIds] = useState<Record<string, boolean>>({});
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [checkFeedback, setCheckFeedback] = useState<{ correct: boolean; message: string } | null>(null);
 
@@ -275,6 +278,15 @@ export default function Phase3Training({ state, update, onNext, onBack, addXp }:
     const isAlreadyComplete = state.trainingProgress[activeModule.id] === "complete";
 
     if (!isAlreadyComplete) {
+      const hasWatchedLesson = !!watchedModIds[activeModule.id];
+      if (!hasWatchedLesson) {
+        setCheckFeedback({
+          correct: false,
+          message: "Please play or step through the animated lesson to the final scene before completing it.",
+        });
+        return;
+      }
+
       if (selectedOption === null) {
         setCheckFeedback({
           correct: false,
@@ -329,7 +341,7 @@ export default function Phase3Training({ state, update, onNext, onBack, addXp }:
         <div className="space-y-2">
           <h2 className="text-3xl font-heading font-black">Sales Academy</h2>
           <p className="text-muted-foreground text-sm font-body max-w-xl">
-            Open each training lesson, read the key takeaways, and pass the quick check to unlock the next module and prepare for the Final Assessment.
+            Play each animated interactive video lesson, try the hands-on lab, and pass the quick check to unlock the next module and prepare for the Final Assessment.
           </p>
         </div>
 
@@ -418,11 +430,11 @@ export default function Phase3Training({ state, update, onNext, onBack, addXp }:
         })}
       </div>
 
-      {/* Interactive Lesson Reader Dialog */}
+      {/* Interactive Animated Video Lesson Dialog */}
       <Dialog open={!!activeModule} onOpenChange={(open) => !open && closeModule()}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl p-6 sm:p-8">
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl p-5 sm:p-7">
           {activeModule && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               <DialogHeader className="space-y-2 text-left">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge variant="outline" className="text-[10px] uppercase tracking-widest font-bold">
@@ -445,34 +457,38 @@ export default function Phase3Training({ state, update, onNext, onBack, addXp }:
                 </DialogDescription>
               </DialogHeader>
 
-              {/* Key Takeaways */}
-              <div className="space-y-3 rounded-2xl border border-border bg-muted/20 p-5">
-                <p className="text-xs font-black uppercase tracking-widest text-primary flex items-center gap-2">
-                  <BookOpen className="w-4 h-4" /> Key Lesson Takeaways
-                </p>
-                <ul className="space-y-2.5 text-sm font-body text-foreground/90">
+              {/* Animated Interactive Explainer Player (or real MP4 if videoUrl is provided) */}
+              <AcademyLessonPlayer
+                module={activeModule}
+                alreadyWatched={
+                  state.trainingProgress[activeModule.id] === "complete" ||
+                  !!watchedModIds[activeModule.id]
+                }
+                onWatchComplete={() => {
+                  setWatchedModIds((prev) => ({ ...prev, [activeModule.id]: true }));
+                }}
+              />
+
+              {/* Compact Summary Notes (Collapsible Reference) */}
+              <details className="rounded-2xl border border-border bg-muted/20 p-4 group">
+                <summary className="text-xs font-black uppercase tracking-widest text-primary flex items-center gap-2 cursor-pointer select-none">
+                  <BookOpen className="w-4 h-4" /> Quick Study Notes (Expand)
+                </summary>
+                <ul className="space-y-2 text-xs sm:text-sm font-body text-foreground/90 pt-3">
                   {activeModule.keyPoints.map((pt, idx) => (
-                    <li key={idx} className="flex items-start gap-2.5">
+                    <li key={idx} className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                       <span>{pt}</span>
                     </li>
                   ))}
                 </ul>
-              </div>
-
-              {activeModule.example && (
-                <div className="rounded-2xl border border-primary/20 bg-primary/5 p-4 flex items-start gap-3">
-                  <Lightbulb className="w-5 h-5 text-primary shrink-0 mt-0.5" />
-                  <div>
-                    <p className="text-[10px] font-black uppercase tracking-widest text-primary mb-1">
-                      Real-World Example
-                    </p>
-                    <p className="text-xs sm:text-sm font-body text-foreground/90 leading-relaxed">
-                      {activeModule.example}
-                    </p>
+                {activeModule.example && (
+                  <div className="mt-3 rounded-xl border border-primary/20 bg-primary/5 p-3 flex items-start gap-2.5">
+                    <Lightbulb className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                    <p className="text-xs font-body text-foreground/90 leading-relaxed">{activeModule.example}</p>
                   </div>
-                </div>
-              )}
+                )}
+              </details>
 
               {/* Quick Check */}
               {state.trainingProgress[activeModule.id] !== "complete" && (
@@ -524,9 +540,15 @@ export default function Phase3Training({ state, update, onNext, onBack, addXp }:
                 <Button variant="outline" onClick={closeModule} className="rounded-xl">
                   Close
                 </Button>
-                <Button onClick={handleCompleteModule} className="rounded-xl gap-2 font-bold">
+                <Button
+                  onClick={handleCompleteModule}
+                  disabled={state.trainingProgress[activeModule.id] !== "complete" && !watchedModIds[activeModule.id]}
+                  className="rounded-xl gap-2 font-bold"
+                >
                   {state.trainingProgress[activeModule.id] === "complete" ? (
                     "Done Reviewing"
+                  ) : !watchedModIds[activeModule.id] ? (
+                    "Watch Lesson to Final Scene"
                   ) : (
                     <>
                       Complete Lesson (+{activeModule.xp} XP)
