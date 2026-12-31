@@ -2869,38 +2869,266 @@ async function persistMedia(supabaseClient: any, mediaUrl: string, folder: strin
   }
 }
 
-async function callTTS(apiKey: string, text: string, voice = "loongstella") {
-  // Use CosyVoice via OpenAI-compatible speech endpoint (international)
-  const url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/audio/speech";
-  console.log(`[TTS] Calling CosyVoice TTS. Voice: ${voice}. Text length: ${text.length}`);
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { ...aiHeaders(apiKey), "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "cosyvoice-v1",
-      input: text,
-      voice: voice,
-      response_format: "mp3",
-    }),
-  });
-  console.log(`[TTS] CosyVoice response status: ${res.status}`);
-  if (!res.ok) {
-    const errText = await res.text();
-    console.error(`[TTS] CosyVoice failed (${res.status}): ${errText}`);
-    throw new Error(`TTS failed: ${res.status} - ${errText}`);
+async function fetchAudioBlobFromUrl(url: string, label: string): Promise<{ blob: Blob; ext: "mp3" | "wav" }> {
+  const audioRes = await fetch(url);
+  if (!audioRes.ok) {
+    throw new Error(`${label} audio download failed: ${audioRes.status}`);
   }
-  const audioBuffer = await res.arrayBuffer();
-  console.log(`[TTS] CosyVoice returned ${audioBuffer.byteLength} bytes of audio.`);
-  if (audioBuffer.byteLength < 1000) throw new Error(`TTS returned suspiciously small audio: ${audioBuffer.byteLength} bytes`);
-  return new Blob([audioBuffer], { type: "audio/mpeg" });
+  const ct = (audioRes.headers.get("content-type") || "").toLowerCase();
+  const isWav = ct.includes("wav") || url.toLowerCase().includes(".wav");
+  const buffer = await audioRes.arrayBuffer();
+  if (buffer.byteLength < 1000) {
+    throw new Error(`${label} returned suspiciously small audio: ${buffer.byteLength} bytes`);
+  }
+  return {
+    blob: new Blob([buffer], { type: isWav ? "audio/wav" : "audio/mpeg" }),
+    ext: isWav ? "wav" : "mp3",
+  };
 }
 
-async function persistAudio(supabaseClient: any, audioBlob: Blob, folder: string) {
-  const fileName = `${folder}/${crypto.randomUUID()}.mp3`;
-  const { error: uploadError } = await supabaseClient.storage.from("ugc-assets").upload(fileName, audioBlob, { contentType: "audio/mpeg", upsert: true });
+interface NeuralTTSKeys {
+  elevenLabsKey?: string;
+  falKey?: string;
+  qwenKey?: string;
+}
+
+interface NeuralTTSResult {
+  blob: Blob;
+  ext: "mp3" | "wav";
+  provider: string;
+}
+
+const DEFAULT_ELEVENLABS_TUTOR_VOICE = "EXAVITQu4vr4xnSDxMaL"; // Sarah — warm, clear studio tutor voice
+
+function isLikelyElevenLabsId(voice?: string): boolean {
+  return !!voice && /^[a-zA-Z0-9]{18,24}$/.test(voice);
+}
+
+/**
+ * Shared Enterprise Human Neural TTS Engine (used by BOTH UGC videos & FSC Sales Academy).
+ * Cascades through verified studio-grade providers so narration sounds genuinely human
+ * and never silently breaks on deprecated endpoints like compatible-mode cosyvoice-v1.
+ */
+async function callHumanNeuralTTS(
+  keys: NeuralTTSKeys,
+  rawText: string,
+  preferredVoice?: string
+): Promise<NeuralTTSResult> {
+  const text = rawText.replace(/\s+/g, " ").trim();
+  if (!text) throw new Error("TTS text is empty");
+  const errors: string[] = [];
+
+  // 1. Direct ElevenLabs (highest studio realism)
+  if (keys.elevenLabsKey) {
+    try {
+      const voiceId = isLikelyElevenLabsId(preferredVoice) ? preferredVoice! : DEFAULT_ELEVENLABS_TUTOR_VOICE;
+      const blob = await callElevenLabsTTS(keys.elevenLabsKey, text, voiceId);
+      if (blob.size >= 1000) {
+        return { blob, ext: "mp3", provider: "elevenlabs" };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`elevenlabs: ${msg.slice(0, 140)}`);
+      console.warn("[NeuralTTS] Direct ElevenLabs failed:", msg);
+    }
+  }
+
+  // 2. fal.ai unified neural voice gateway (uses existing FAL_KEY — no extra secret needed)
+  if (keys.falKey) {
+    const falCandidates: Array<{ label: string; url: string; payload: Record<string, unknown> }> = [
+      {
+        label: "fal-elevenlabs-v3",
+        url: "https://fal.run/fal-ai/elevenlabs/tts/eleven-v3",
+        payload: {
+          text,
+          voice: "Aria",
+          stability: 0.5,
+          similarity_boost: 0.78,
+          speed: 0.98,
+        },
+      },
+      {
+        label: "fal-elevenlabs-turbo-v2.5",
+        url: "https://fal.run/fal-ai/elevenlabs/tts/turbo-v2.5",
+        payload: {
+          text,
+          voice: "Rachel",
+          stability: 0.5,
+          similarity_boost: 0.78,
+          speed: 0.98,
+        },
+      },
+      {
+        label: "fal-minimax-speech-02-hd",
+        url: "https://fal.run/fal-ai/minimax/speech-02-hd",
+        payload: {
+          text,
+          language_boost: "English",
+          voice_setting: {
+            voice_id: "Wise_Woman",
+            speed: 0.98,
+            vol: 1.0,
+            pitch: 0,
+          },
+          audio_setting: {
+            audio_format: "mp3",
+            sample_rate: 32000,
+          },
+        },
+      },
+      {
+        label: "fal-kokoro-british",
+        url: "https://fal.run/fal-ai/kokoro/british-english",
+        payload: {
+          prompt: text,
+          voice: "bf_emma",
+          speed: 0.98,
+        },
+      },
+    ];
+
+    for (const candidate of falCandidates) {
+      try {
+        console.log(`[NeuralTTS] Trying ${candidate.label}...`);
+        const res = await fetch(candidate.url, {
+          method: "POST",
+          headers: {
+            Authorization: `Key ${keys.falKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(candidate.payload),
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          errors.push(`${candidate.label}: ${res.status} ${errText.slice(0, 120)}`);
+          console.warn(`[NeuralTTS] ${candidate.label} failed (${res.status}):`, errText.slice(0, 200));
+          continue;
+        }
+        const data = await res.json();
+        const audioUrl = data?.audio?.url || data?.audio_url || data?.output?.audio?.url;
+        if (!audioUrl) {
+          errors.push(`${candidate.label}: missing audio URL`);
+          continue;
+        }
+        const downloaded = await fetchAudioBlobFromUrl(audioUrl, candidate.label);
+        return { ...downloaded, provider: candidate.label };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`${candidate.label}: ${msg.slice(0, 120)}`);
+        console.warn(`[NeuralTTS] ${candidate.label} error:`, msg);
+      }
+    }
+  }
+
+  // 3. DashScope International native Qwen3-TTS Flash (replaces deprecated compatible-mode cosyvoice-v1 404)
+  if (keys.qwenKey) {
+    const dashUrl = "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+    const dashVoices = ["Cherry", "Serena"];
+    const dashModels = ["qwen3-tts-flash", "qwen-tts"];
+    const chunks = text.length > 560
+      ? text.match(/.{1,540}(?:\s|$)/g)?.map((c) => c.trim()).filter(Boolean) || [text.slice(0, 560)]
+      : [text];
+
+    if (chunks.length === 1) {
+      for (const model of dashModels) {
+        for (const qVoice of dashVoices) {
+          try {
+            console.log(`[NeuralTTS] Trying DashScope ${model} (${qVoice})...`);
+            const payloads = [
+              {
+                model,
+                input: {
+                  text,
+                  voice: qVoice,
+                  language_type: "English",
+                },
+              },
+              {
+                model,
+                input: { text },
+                voice: qVoice,
+                parameters: { language_type: "English" },
+              },
+            ];
+
+            for (const payload of payloads) {
+              const res = await fetch(dashUrl, {
+                method: "POST",
+                headers: aiHeaders(keys.qwenKey),
+                body: JSON.stringify(payload),
+              });
+              if (!res.ok) {
+                const errText = await res.text().catch(() => "");
+                errors.push(`${model}/${qVoice}: ${res.status} ${errText.slice(0, 120)}`);
+                console.warn(`[NeuralTTS] ${model}/${qVoice} failed (${res.status}):`, errText.slice(0, 200));
+                if (res.status === 400) continue;
+                break;
+              }
+              const data = await res.json();
+              const audioUrl = data?.output?.audio?.url;
+              if (!audioUrl) {
+                errors.push(`${model}/${qVoice}: missing output.audio.url`);
+                continue;
+              }
+              const downloaded = await fetchAudioBlobFromUrl(audioUrl, `${model}/${qVoice}`);
+              return { ...downloaded, provider: `dashscope-${model}-${qVoice.toLowerCase()}` };
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            errors.push(`${model}/${qVoice}: ${msg.slice(0, 120)}`);
+            console.warn(`[NeuralTTS] ${model}/${qVoice} error:`, msg);
+          }
+        }
+      }
+    } else {
+      errors.push("dashscope-qwen3-tts: text exceeds 560 chars");
+    }
+  }
+
+  throw new Error(`All human neural TTS providers failed (${errors.join(" | ").slice(0, 420)})`);
+}
+
+async function callTTS(apiKey: string, text: string, voice = "grace-tutor", extraKeys?: { falKey?: string; elevenLabsKey?: string }) {
+  const result = await callHumanNeuralTTS(
+    { qwenKey: apiKey, falKey: extraKeys?.falKey, elevenLabsKey: extraKeys?.elevenLabsKey },
+    text,
+    voice
+  );
+  return result.blob;
+}
+
+async function persistAudio(
+  supabaseClient: any,
+  audioBlob: Blob,
+  folder: string,
+  exactPath?: string
+) {
+  const ext = audioBlob.type.includes("wav") ? "wav" : "mp3";
+  const contentType = ext === "wav" ? "audio/wav" : "audio/mpeg";
+  const fileName = exactPath || `${folder}/${crypto.randomUUID()}.${ext}`;
+  const { error: uploadError } = await supabaseClient.storage
+    .from("ugc-assets")
+    .upload(fileName, audioBlob, { contentType, upsert: true });
   if (uploadError) throw uploadError;
   const { data: { publicUrl } } = supabaseClient.storage.from("ugc-assets").getPublicUrl(fileName);
   return publicUrl;
+}
+
+async function findCachedAudioUrl(supabaseClient: any, cacheKey: string): Promise<string | null> {
+  for (const ext of ["mp3", "wav"]) {
+    const path = `audio_cache/${cacheKey}.${ext}`;
+    const { data: { publicUrl } } = supabaseClient.storage.from("ugc-assets").getPublicUrl(path);
+    try {
+      const head = await fetch(publicUrl, { method: "HEAD" });
+      if (head.ok) {
+        const len = Number(head.headers.get("content-length") || "0");
+        if (len === 0 || len > 1000) return publicUrl;
+      }
+    } catch {
+      // Ignore transient HEAD failures and regenerate cleanly
+    }
+  }
+  return null;
 }
 
 // --- CACHING UTILITIES ---
@@ -3918,14 +4146,14 @@ Deno.serve(async (req) => {
       try {
         const audioLayers = [];
         
-        // Layer 1: Voice (ElevenLabs or fallback)
-        if (ELEVENLABS_API_KEY && (voiceId || body.influencerVoiceId) && scriptText) {
-          const voiceBlob = await callElevenLabsTTS(ELEVENLABS_API_KEY, scriptText, voiceId || body.influencerVoiceId);
-          const voiceUrl = await persistAudio(supabase, voiceBlob, "audio_voice");
-          audioLayers.push(voiceUrl);
-        } else if (scriptText) {
-          const voiceBlob = await callTTS(QWEN_API_KEY, scriptText);
-          const voiceUrl = await persistAudio(supabase, voiceBlob, "audio_voice");
+        // Layer 1: Human Neural Voice (ElevenLabs -> fal.ai -> DashScope Qwen3-TTS)
+        if (scriptText) {
+          const voiceResult = await callHumanNeuralTTS(
+            { elevenLabsKey: ELEVENLABS_API_KEY, falKey: FAL_KEY, qwenKey: QWEN_API_KEY },
+            scriptText,
+            voiceId || body.influencerVoiceId
+          );
+          const voiceUrl = await persistAudio(supabase, voiceResult.blob, "audio_voice");
           audioLayers.push(voiceUrl);
         }
 
@@ -4061,13 +4289,12 @@ Deno.serve(async (req) => {
       let audioUrl: string | null = null;
       if (scriptText && typeof scriptText === "string" && scriptText.trim()) {
         try {
-          if (ELEVENLABS_API_KEY && (voiceId || body.influencerVoiceId)) {
-            const voiceBlob = await callElevenLabsTTS(ELEVENLABS_API_KEY, scriptText, voiceId || body.influencerVoiceId);
-            audioUrl = await persistAudio(supabase, voiceBlob, "audio_voice");
-          } else if (QWEN_API_KEY) {
-            const voiceBlob = await callTTS(QWEN_API_KEY, scriptText);
-            audioUrl = await persistAudio(supabase, voiceBlob, "audio_voice");
-          }
+          const voiceResult = await callHumanNeuralTTS(
+            { elevenLabsKey: ELEVENLABS_API_KEY, falKey: FAL_KEY, qwenKey: QWEN_API_KEY },
+            scriptText,
+            voiceId || body.influencerVoiceId
+          );
+          audioUrl = await persistAudio(supabase, voiceResult.blob, "audio_voice");
         } catch (audioErr) {
           console.warn("[check-video-status] Non-fatal audio generation skipped:", audioErr);
         }
@@ -4325,10 +4552,46 @@ Produce exactly 5 scenes. Music style: ${musicStyle}. Content goal: ${contentGoa
     }
 
     if (action === "generate-tts") {
-      const { text, voice } = body;
-      const audioBlob = await callTTS(QWEN_API_KEY, text, voice);
-      const audioUrl = await persistAudio(supabase, audioBlob, "audio");
-      return new Response(JSON.stringify({ success: true, audioUrl }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      const { text, voice, cacheKey } = body;
+      const cleanText = typeof text === "string" ? text.replace(/\s+/g, " ").trim().slice(0, 1200) : "";
+      if (!cleanText) {
+        return new Response(JSON.stringify({ success: false, error: "text is required" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const safeCacheKey = typeof cacheKey === "string"
+        && /^[a-zA-Z0-9/_-]{3,120}$/.test(cacheKey)
+        && !cacheKey.includes("..")
+        ? cacheKey.replace(/^\/+|\/+$/g, "")
+        : null;
+
+      if (safeCacheKey) {
+        const cachedUrl = await findCachedAudioUrl(supabase, safeCacheKey);
+        if (cachedUrl) {
+          return new Response(JSON.stringify({
+            success: true,
+            audioUrl: cachedUrl,
+            provider: "cached",
+            cached: true,
+          }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+      }
+
+      const result = await callHumanNeuralTTS(
+        { elevenLabsKey: ELEVENLABS_API_KEY, falKey: FAL_KEY, qwenKey: QWEN_API_KEY },
+        cleanText,
+        typeof voice === "string" ? voice : undefined
+      );
+      const exactPath = safeCacheKey ? `audio_cache/${safeCacheKey}.${result.ext}` : undefined;
+      const audioUrl = await persistAudio(supabase, result.blob, "audio", exactPath);
+      return new Response(JSON.stringify({
+        success: true,
+        audioUrl,
+        provider: result.provider,
+        cached: false,
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
     if (action === "generate-video") {
